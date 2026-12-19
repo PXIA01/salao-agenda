@@ -34,8 +34,9 @@ const METHODS = { pix: "Pix", cartao: "Cartão", dinheiro: "Dinheiro", outro: "O
 const KINDS = { pagamento: "Pagamento", sinal: "Sinal/entrada" };
 const MSG_TYPES = { confirmacao: "Confirmação", lembrete: "Lembrete", remarcacao: "Remarcação", aniversario: "Aniversário", retorno: "Retorno" };
 
+const PLAN_PRICE_LABEL = "R$ 100,00";
 const state = {
-  user: null, salon: null, tab: "inicio",
+  user: null, salon: null, subscription: null, tab: "inicio",
   services: [], professionals: [], clients: [],
   agenda: { view: "dia", date: todayISO(), professionalId: "" },
   finance: { from: isoOf(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: todayISO() },
@@ -48,7 +49,7 @@ const canFinance = () => isOwner();
 const canSettings = () => isOwner();
 
 /* ---------------- API ---------------- */
-class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+class ApiError extends Error { constructor(msg, status, data) { super(msg); this.status = status; this.data = data; } }
 async function api(path, opts) {
   opts = opts || {};
   const init = { method: opts.method || "GET", credentials: "same-origin", headers: {} };
@@ -66,7 +67,7 @@ async function api(path, opts) {
       toast("Sua sessão expirou. Entre novamente.", "err");
       renderAuth("login");
     }
-    throw new ApiError(typeof msg === "string" ? msg : "Algo deu errado. Tente novamente.", res.status);
+    throw new ApiError(typeof msg === "string" ? msg : "Algo deu errado. Tente novamente.", res.status, data);
   }
   return data || {};
 }
@@ -131,11 +132,204 @@ function publicSlug() {
 async function boot() {
   const slug = publicSlug();
   if (slug) { renderPublic(slug); return; }
+  if (location.pathname.startsWith("/pagamento/retorno")) { renderReturn(); return; }
   try {
     const me = await api("/api/me", { noAuthRedirect: true });
-    state.user = me.user; state.salon = me.salon;
-    renderApp();
-  } catch (e) { renderAuth("login"); }
+    state.user = me.user; state.salon = me.salon; state.subscription = me.subscription || (me.salon && me.salon.subscription);
+    if (state.subscription && state.subscription.status === "pending") renderPending();
+    else renderApp();
+  } catch (e) {
+    if (location.pathname.startsWith("/entrar")) renderAuth("login");
+    else renderSales();
+  }
+}
+
+/* ---------------- Logo do salão ---------------- */
+const salonLogo = (salon) => (salon && salon.logoDataUrl) || "";
+function logoHtml(salon, cls) {
+  const logo = salonLogo(salon);
+  if (logo) return '<img class="salon-logo ' + (cls || "") + '" src="' + logo + '" alt="Logo de ' + esc((salon && salon.name) || "salão") + '">';
+  return '<div class="logo-mark ' + (cls === "sm" ? "sm" : "") + '" aria-hidden="true">' + esc(initials((salon && salon.name) || "S").slice(0, 1)) + "</div>";
+}
+// Redimensiona/comprime no navegador: lado máximo 512px, alvo <= 280 KB.
+async function processLogoFile(file) {
+  if (!file) return "";
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error("Envie uma imagem PNG, JPG ou WebP.");
+  if (file.size > 8 * 1024 * 1024) throw new Error("Imagem muito grande (máximo 8 MB antes de comprimir).");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("Não consegui ler essa imagem."));
+      i.src = url;
+    });
+    const scale = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    let dataUrl = canvas.toDataURL("image/png");
+    if (dataUrl.length > 380000) dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    if (dataUrl.length > 380000) dataUrl = canvas.toDataURL("image/jpeg", 0.65);
+    if (dataUrl.length > 420000) throw new Error("Logo ainda muito grande depois de comprimir. Tente uma imagem mais simples.");
+    return dataUrl;
+  } finally { URL.revokeObjectURL(url); }
+}
+function wireLogoInput(inputId, previewId, store) {
+  const inputEl = document.getElementById(inputId);
+  if (!inputEl) return;
+  inputEl.addEventListener("change", async () => {
+    const file = inputEl.files && inputEl.files[0];
+    if (!file) return;
+    try {
+      store.logoDataUrl = await processLogoFile(file);
+      const prev = document.getElementById(previewId);
+      if (prev) prev.innerHTML = '<img class="salon-logo lg" src="' + store.logoDataUrl + '" alt="Prévia da logo">';
+      toast("Logo pronta! Ela entra no painel, na página pública e no cartão.", "ok");
+    } catch (e) { errToast(e); inputEl.value = ""; }
+  });
+}
+
+/* ---------------- Página de vendas + ativação paga ---------------- */
+const salesDraft = { logoDataUrl: "" };
+function renderSales() {
+  document.title = "Salão Agenda — agenda online para seu salão por R$ 100/30 dias";
+  const benefit = (icon, title, text) =>
+    '<article class="benefit"><span class="benefit-ic" aria-hidden="true">' + icon + "</span><h3>" + esc(title) + "</h3><p>" + esc(text) + "</p></article>";
+  appEl().innerHTML =
+    '<main class="sales" id="conteudo">' +
+    '<header class="sales-top"><div class="brand-inline"><div class="logo-mark sm" aria-hidden="true">S</div><b>Salão Agenda</b></div>' +
+    '<button class="btn btn-sm" data-action="goto-login">Já tenho conta</button></header>' +
+    '<section class="sales-hero"><p class="eyebrow">Para salões de beleza</p>' +
+    "<h1>Sua agenda cheia, sem depender do caderno nem do WhatsApp lotado.</h1>" +
+    '<p class="sales-sub">Suas clientes agendam sozinhas pelo seu link, você controla equipe, serviços, comissões e financeiro num só lugar — direto do celular.</p>' +
+    '<div class="sales-price"><strong>' + PLAN_PRICE_LABEL + '</strong><span>por 30 dias de agenda ativa</span></div>' +
+    '<a class="btn btn-rose btn-lg" href="#ativar">Ativar agenda — ' + PLAN_PRICE_LABEL + "</a>" +
+    '<p class="small muted">Pagamento pelo checkout seguro da InfinitePay (Pix ou cartão). Sem renovação automática: você renova quando quiser e os dias somam ao vencimento.</p></section>' +
+    '<section class="benefits">' +
+    benefit("▦", "Agenda sem conflito", "Horários por profissional, intervalos, folgas e bloqueios. O sistema não deixa marcar duas clientes no mesmo horário.") +
+    benefit("✿", "Link público do seu salão", "Compartilhe no Instagram e no WhatsApp em formato de cartão com QR Code. A cliente escolhe serviço, profissional e horário livre.") +
+    benefit("♡", "Clientes e retorno", "Histórico, preferências, aniversários e quem está há tempos sem voltar, com mensagem pronta para WhatsApp.") +
+    benefit("R$", "Financeiro e comissões", "Pix, dinheiro ou cartão, sinal, desconto, gorjeta, contas a receber, fechamento do dia e comissão de cada profissional.") +
+    benefit("✉", "Lembretes prontos", "Confirmação, lembrete e remarcação com prévia editável. Você confere e envia — nada é automático sem você ver.") +
+    benefit("⚙", "Equipe com perfis", "Dono, gerente, recepção e profissional, cada um vendo só o que precisa. Profissional vê só a própria agenda e comissão.") +
+    "</section>" +
+    '<section class="sales-how card"><h2>Como funciona</h2><ol class="how-list">' +
+    "<li><strong>Cadastre seu salão</strong> com nome, dados e foto da logo.</li>" +
+    "<li><strong>Ative por " + PLAN_PRICE_LABEL + "</strong> no checkout da InfinitePay. Confirmou o pagamento, a agenda libera na hora por 30 dias.</li>" +
+    "<li><strong>Compartilhe seu cartão</strong> com QR Code e comece a receber agendamentos pelo link.</li></ol>" +
+    '<div class="alert info">Preço claro: <strong>' + PLAN_PRICE_LABEL + " a cada 30 dias</strong> de agenda ativa. Venceu e não renovou? Seus dados ficam guardados em modo leitura e o link público pausa até você renovar.</div></section>" +
+    '<section class="sales-form card" id="ativar"><h2>Ativar agenda — ' + PLAN_PRICE_LABEL + "</h2>" +
+    '<p class="muted">Preencha os dados do salão. Ao enviar, você vai para o pagamento seguro e volta com a agenda ativa.</p>' +
+    '<form id="form-sales-register">' +
+    '<div class="logo-upload"><div id="sales-logo-preview"><div class="logo-mark" aria-hidden="true">S</div></div>' +
+    '<div>' + field("Foto da logo do salão", '<input class="input" type="file" id="sales-logo" accept="image/png,image/jpeg,image/webp">', "PNG, JPG ou WebP. A gente redimensiona para você.") + "</div></div>" +
+    field("Nome do salão", input("salonName", 'required maxlength="80" placeholder="Ex.: Studio Bella" id="reg-salon"')) +
+    field("Endereço do seu link", input("slug", 'maxlength="50" placeholder="studio-bella" id="reg-slug" autocomplete="off"'), "Suas clientes agendarão em /agendar/seu-link.") +
+    '<div class="grid2">' + field("Seu nome (responsável)", input("name", 'required maxlength="80" autocomplete="name"')) +
+    field("WhatsApp do salão", input("whatsapp", 'type="tel" inputmode="tel" required placeholder="(92) 99999-9999"')) + "</div>" +
+    field("Endereço", input("address", 'maxlength="160" placeholder="Rua, número, bairro, cidade"')) +
+    '<div class="grid2">' + field("Instagram", input("instagram", 'maxlength="60" placeholder="@seusalao"')) +
+    field("E-mail de acesso", input("email", 'type="email" required autocomplete="email" placeholder="voce@exemplo.com"')) + "</div>" +
+    field("Crie uma senha", input("password", 'type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo de 8 caracteres"')) +
+    '<button class="btn btn-rose btn-block btn-lg" type="submit">Ativar agenda — ' + PLAN_PRICE_LABEL + "</button>" +
+    '<p class="small muted" style="text-align:center">Ao ativar, você paga ' + PLAN_PRICE_LABEL + " por 30 dias via InfinitePay. Sem renovação automática.</p>" +
+    "</form></section>" +
+    '<footer class="sales-foot">Salão Agenda · feito para salões de beleza · <button type="button" class="linkbtn" data-action="goto-login">Entrar na minha conta</button></footer>' +
+    "</main>";
+  const salonInput = $("#reg-salon"), slugInput = $("#reg-slug");
+  if (salonInput && slugInput) salonInput.addEventListener("input", () => { if (!slugInput.dataset.touched) slugInput.value = slugify(salonInput.value); });
+  if (slugInput) slugInput.addEventListener("input", () => { slugInput.dataset.touched = "1"; slugInput.value = slugify(slugInput.value); });
+  wireLogoInput("sales-logo", "sales-logo-preview", salesDraft);
+}
+
+async function startCheckout(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Abrindo pagamento seguro…"; }
+  try {
+    const data = await api("/api/checkout", { method: "POST", body: {} });
+    if (!data.checkoutUrl) throw new Error("O checkout não abriu. Tente de novo em instantes.");
+    location.href = data.checkoutUrl;
+  } catch (e) {
+    errToast(e);
+    if (btn) { btn.disabled = false; btn.textContent = "Ativar agenda — " + PLAN_PRICE_LABEL; }
+  }
+}
+
+function renderPending(extra) {
+  const s = state.salon || {};
+  document.title = "Ative sua agenda — Salão Agenda";
+  appEl().innerHTML =
+    '<main class="auth-wrap" id="conteudo"><section class="auth-card wide">' +
+    '<div class="auth-head">' + logoHtml(s) + "<h1 style=\"font-size:30px\">Falta só ativar, " + esc((state.user && state.user.name || "").split(" ")[0]) + "!</h1>" +
+    "<p>O salão <strong>" + esc(s.name || "") + "</strong> já está cadastrado. Ative por <strong>" + PLAN_PRICE_LABEL +
+    "</strong> para liberar 30 dias de agenda, clientes, financeiro e seu link público.</p></div>" +
+    (extra ? '<div class="alert ok">' + esc(extra) + "</div>" : "") +
+    '<button class="btn btn-rose btn-block btn-lg" data-action="checkout">Ativar agenda — ' + PLAN_PRICE_LABEL + "</button>" +
+    '<p class="small muted" style="text-align:center">Pagamento seguro via InfinitePay (Pix ou cartão). Confirmou, libera na hora. Sem renovação automática.</p>' +
+    '<form id="form-pending-data" class="mt"><h2 style="font-size:20px">Completar dados do salão</h2>' +
+    '<div class="logo-upload"><div id="pending-logo-preview">' + logoHtml(s) + "</div><div>" +
+    field("Foto da logo", '<input class="input" type="file" id="pending-logo" accept="image/png,image/jpeg,image/webp">') + "</div></div>" +
+    '<div class="grid2">' + field("WhatsApp", input("whatsapp", 'type="tel" inputmode="tel" value="' + esc(s.whatsapp || "") + '"')) +
+    field("Instagram", input("instagram", 'maxlength="60" value="' + esc(s.instagram || "") + '"')) + "</div>" +
+    field("Endereço", input("address", 'maxlength="160" value="' + esc(s.address || "") + '"')) +
+    '<button class="btn btn-block" type="submit">Salvar dados</button></form>' +
+    '<div class="auth-links"><button type="button" class="linkbtn" data-action="logout">Sair</button>' +
+    '<span class="small muted">Seu link será /agendar/' + esc(s.slug || "") + "</span></div>" +
+    "</section></main>";
+  wireLogoInput("pending-logo", "pending-logo-preview", salesDraft);
+  salesDraft.logoDataUrl = "";
+}
+
+async function renderReturn() {
+  const q = new URLSearchParams(location.search);
+  const orderNsu = q.get("order_nsu") || "";
+  document.title = "Confirmando pagamento — Salão Agenda";
+  appEl().innerHTML = '<main class="auth-wrap" id="conteudo"><section class="auth-card">' +
+    '<div class="auth-head"><div class="logo-mark" aria-hidden="true">S</div><h1 style="font-size:30px">Conferindo seu pagamento…</h1>' +
+    '<p id="return-msg">Um instante: estamos confirmando com a InfinitePay.</p></div>' +
+    '<div id="return-actions" class="list"></div></section></main>';
+  const msg = $("#return-msg"), actions = $("#return-actions");
+  const showActions = (paid) => {
+    actions.innerHTML =
+      (paid
+        ? '<button class="btn btn-rose btn-block btn-lg" data-action="goto-panel">Entrar na minha agenda</button>'
+        : '<button class="btn btn-rose btn-block" data-action="return-check">Já paguei, verificar de novo</button>' +
+          '<button class="btn btn-block" data-action="goto-panel">Voltar para minha conta</button>');
+  };
+  const check = async (attempt) => {
+    try {
+      let data = null;
+      try {
+        data = await api("/api/checkout/confirm", { method: "POST", noAuthRedirect: true, body: {
+          order_nsu: orderNsu, transaction_nsu: q.get("transaction_nsu") || undefined,
+          slug: q.get("slug") || q.get("invoice_slug") || undefined } });
+      } catch (e) {
+        if (e.status !== 401) throw e;
+        const qs = new URLSearchParams({ order_nsu: orderNsu });
+        if (q.get("transaction_nsu")) qs.set("transaction_nsu", q.get("transaction_nsu"));
+        if (q.get("slug") || q.get("invoice_slug")) qs.set("slug", q.get("slug") || q.get("invoice_slug"));
+        data = await api("/api/checkout/status?" + qs.toString(), { noAuthRedirect: true });
+      }
+      if (data.paid) {
+        msg.innerHTML = "<strong>Pagamento confirmado!</strong> Sua agenda está ativa por 30 dias. 🎉";
+        showActions(true);
+        return;
+      }
+      if (attempt < 5) {
+        msg.textContent = "Ainda não confirmou por aqui. Aguardando a InfinitePay… (" + (attempt + 1) + "/6)";
+        setTimeout(() => check(attempt + 1), 3000);
+        return;
+      }
+      msg.textContent = "Seu pagamento ainda não apareceu como confirmado. Se você já pagou, aguarde um minuto e verifique de novo — a ativação também acontece automaticamente pelo aviso da InfinitePay.";
+      showActions(false);
+    } catch (e) {
+      msg.textContent = e.message || "Não consegui conferir agora.";
+      showActions(false);
+    }
+  };
+  window.__returnCheck = () => check(0);
+  check(0);
 }
 
 /* ---------------- Autenticação ---------------- */
@@ -143,7 +337,7 @@ function renderAuth(mode, extra) {
   mode = mode || "login";
   const titles = {
     login: ["Bem-vinda de volta", "Entre para ver a agenda do seu salão."],
-    register: ["Crie seu salão", "Em menos de um minuto sua agenda está no ar."],
+    register: ["Ative sua agenda", "R$ 100,00 por 30 dias de agenda ativa."],
     invite: ["Tenho um convite", "Use o código que o salão te enviou."],
     recovery: ["Esqueci minha senha", "Use um dos seus códigos de recuperação."],
   };
@@ -157,13 +351,8 @@ function renderAuth(mode, extra) {
       '<div class="auth-links"><button type="button" class="linkbtn" data-action="auth" data-mode="recovery">Esqueci minha senha</button>' +
       '<button type="button" class="linkbtn" data-action="auth" data-mode="invite">Tenho um convite</button></div></form>';
   } else if (mode === "register") {
-    body = '<form id="form-register">' +
-      field("Nome do salão", input("salonName", 'required maxlength="80" placeholder="Ex.: Studio Bella" id="reg-salon"')) +
-      field("Endereço do link de agendamento", input("slug", 'maxlength="50" placeholder="studio-bella" id="reg-slug" autocomplete="off"'), "Suas clientes agendarão em /agendar/seu-link. Deixe em branco para gerar do nome.") +
-      field("Seu nome", input("name", 'required maxlength="80" autocomplete="name" placeholder="Seu nome"')) +
-      field("E-mail", input("email", 'type="email" required autocomplete="email" placeholder="voce@exemplo.com"')) +
-      field("Senha", input("password", 'type="password" required minlength="6" autocomplete="new-password" placeholder="Mínimo de 6 caracteres"')) +
-      '<button class="btn btn-rose btn-block" type="submit">Criar salão grátis</button></form>';
+    renderSales();
+    return;
   } else if (mode === "invite") {
     body = '<form id="form-invite">' +
       field("Código do convite", input("code", 'required autocomplete="off" placeholder="Código recebido do salão" style="text-transform:uppercase"')) +
@@ -186,7 +375,7 @@ function renderAuth(mode, extra) {
     (mode === "login" || mode === "register"
       ? '<div class="auth-tabs" role="group" aria-label="Entrar ou criar salão">' +
         '<button data-action="auth" data-mode="login" aria-pressed="' + (mode === "login") + '">Entrar</button>' +
-        '<button data-action="auth" data-mode="register" aria-pressed="' + (mode === "register") + '">Criar salão</button></div>' : "") +
+        '<button data-action="auth" data-mode="register" aria-pressed="' + (mode === "register") + '">Ativar agenda</button></div>' : "") +
     (extra ? '<div class="alert ok">' + esc(extra) + "</div>" : "") + body +
     '<p class="small muted" style="text-align:center;margin:18px 0 0">Salão Agenda · agenda, clientes e financeiro do seu salão</p>' +
     "</section></main>";
@@ -214,9 +403,14 @@ function showRecoveryCodes(codes, then) {
 
 async function afterAuth(data) {
   state.user = data.user; state.salon = data.salon;
-  if (!state.user) { const me = await api("/api/me"); state.user = me.user; state.salon = me.salon; }
+  state.subscription = data.subscription || (data.salon && data.salon.subscription) || null;
+  if (!state.user) {
+    const me = await api("/api/me");
+    state.user = me.user; state.salon = me.salon; state.subscription = me.subscription;
+  }
   state.tab = "inicio";
-  renderApp();
+  if (state.subscription && state.subscription.status === "pending") renderPending();
+  else renderApp();
 }
 
 /* ---------------- Shell do app logado ---------------- */
@@ -228,6 +422,7 @@ const TABS = [
   { id: "profissionais", label: "Equipe", icon: "✿" },
   { id: "financeiro", label: "Financeiro", icon: "R$", finance: true },
   { id: "mensagens", label: "Mensagens", icon: "✉" },
+  { id: "planos", label: "Planos", icon: "◆", settings: true },
   { id: "config", label: "Ajustes", icon: "⚙", settings: true },
 ];
 const visibleTabs = () => TABS.filter((t) => (!t.finance || canFinance()) && (!t.settings || canSettings()));
@@ -238,16 +433,31 @@ function renderApp() {
   const navBtn = (t) => '<button data-action="tab" data-tab="' + t.id + '" aria-current="' + (state.tab === t.id ? "page" : "false") + '"><span class="ic" aria-hidden="true">' + t.icon + "</span>" + esc(t.label) + "</button>";
   appEl().innerHTML =
     '<div class="shell">' +
-    '<aside class="side"><div class="brand"><div class="logo-mark sm" aria-hidden="true">S</div><div><b>Salão Agenda</b><span>' + esc(salonName) + "</span></div></div>" +
+    '<aside class="side"><div class="brand">' + logoHtml(state.salon, "sm") + '<div><b>Salão Agenda</b><span>' + esc(salonName) + "</span></div></div>" +
     "<nav aria-label=\"Navegação principal\">" + visibleTabs().map(navBtn).join("") + "</nav>" +
     '<div class="spacer"></div><div class="who">' + esc((state.user && state.user.name) || "") + "<br>" + esc((state.user && state.user.email) || "") +
     '<br><button class="btn btn-sm mt" data-action="logout">Sair</button></div></aside>' +
     '<main class="main" id="conteudo">' +
-    '<div class="topbar"><div class="logo-mark sm" aria-hidden="true">S</div><div class="grow"><div class="salon-name">' + esc(salonName) + '</div><div class="user-line">' + esc((state.user && state.user.name) || "") + "</div></div>" +
+    '<div class="topbar">' + logoHtml(state.salon, "sm") + '<div class="grow"><div class="salon-name">' + esc(salonName) + '</div><div class="user-line">' + esc((state.user && state.user.name) || "") + "</div></div>" +
     '<button class="btn btn-sm" data-action="logout">Sair</button></div>' +
+    subscriptionBanner() +
     '<div id="page">' + loadingHtml() + "</div></main>" +
     '<nav class="bottom-nav" aria-label="Navegação principal">' + visibleTabs().map(navBtn).join("") + "</nav></div>";
   renderPage();
+}
+function subscriptionBanner() {
+  const sub = state.subscription || (state.salon && state.salon.subscription);
+  if (!sub) return "";
+  if (sub.status === "expired") {
+    return '<div class="alert bad sub-banner"><span><strong>Sua agenda venceu.</strong> Modo leitura: você consulta e exporta tudo, e o link público está pausado.</span>' +
+      '<button class="btn btn-rose btn-sm" data-action="checkout">Renovar — ' + PLAN_PRICE_LABEL + "</button></div>";
+  }
+  if (sub.status === "active" && !sub.legacy && sub.daysLeft != null && sub.daysLeft <= 5) {
+    return '<div class="alert warn sub-banner"><span>Sua agenda vence em <strong>' + sub.daysLeft + (sub.daysLeft === 1 ? " dia" : " dias") +
+      "</strong> (" + fmtDate(sub.planEndsAt) + "). Renove e os dias somam ao vencimento.</span>" +
+      '<button class="btn btn-sm" data-action="checkout">Renovar — ' + PLAN_PRICE_LABEL + "</button></div>";
+  }
+  return "";
 }
 async function loadCatalog(force) {
   if (!force && state.services.length && state.professionals.length) return;
@@ -273,6 +483,7 @@ async function renderPage() {
     else if (state.tab === "profissionais") await pageProfessionals(page);
     else if (state.tab === "financeiro") await pageFinance(page);
     else if (state.tab === "mensagens") { const preset = state.msgPreset; state.msgPreset = null; await pageMessages(page, preset); }
+    else if (state.tab === "planos") await pagePlans(page);
     else if (state.tab === "config") await pageSettings(page);
   } catch (e) {
     if (e.status !== 401) { page.innerHTML = '<div class="alert bad">' + esc(e.message) + '</div><button class="btn" data-action="retry">Tentar de novo</button>'; }
@@ -858,6 +1069,181 @@ async function pageMessages(page, preset) {
   if (preset && (preset.appointmentId || preset.clientId)) generate();
 }
 
+/* ---------------- Planos + cartão compartilhável ---------------- */
+async function pagePlans(page) {
+  const data = await api("/api/subscription");
+  const ordersData = await api("/api/orders").catch(() => ({ orders: [] }));
+  state.subscription = data.subscription;
+  const sub = data.subscription || {};
+  const statusLabel = { active: sub.legacy ? "Ativa (conta antiga)" : "Ativa", pending: "Aguardando pagamento", expired: "Vencida — modo leitura" }[sub.status] || sub.status;
+  const orders = ordersData.orders || [];
+  page.innerHTML = pageHead("Planos", "Agenda ativa por 30 dias, sem renovação automática") +
+    '<section class="section card plan-card"><div class="row between"><div><h2>Agenda ativa — 30 dias</h2>' +
+    '<p class="muted">' + esc(statusLabel) +
+    (sub.planEndsAt ? " · vence em <strong>" + fmtDate(sub.planEndsAt) + "</strong>" +
+      (sub.status === "active" ? " (" + sub.daysLeft + (sub.daysLeft === 1 ? " dia restante" : " dias restantes") + ")" : "") : "") +
+    (sub.legacy ? " · sua conta é anterior à versão paga e continua ativa; ao renovar, passa a ter vencimento." : "") +
+    '</p></div><div class="plan-price"><strong>' + PLAN_PRICE_LABEL + "</strong><span>/ 30 dias</span></div></div>" +
+    '<button class="btn btn-rose btn-lg" data-action="checkout">' +
+    (sub.status === "active" ? "Renovar — " : "Ativar agenda — ") + PLAN_PRICE_LABEL + "</button>" +
+    '<p class="small muted">Pagamento via checkout seguro da InfinitePay (Pix ou cartão). Renovar soma 30 dias ao vencimento atual, sem perder dias restantes. Não há renovação automática nem cobrança escondida.</p></section>' +
+    cardSectionHtml() +
+    '<section class="section card"><h2>Histórico de pagamentos</h2>' +
+    (orders.length
+      ? '<div class="list">' + orders.map((o) =>
+          '<div class="item"><div class="main"><div class="title">' + money(o.amountCents) + " · " +
+          esc({ paid: "Pago", pending: "Aguardando", payment_not_confirmed: "Não confirmado", refunded: "Estornado", canceled: "Cancelado", checkout_error: "Checkout não abriu" }[o.status] || o.status) +
+          '</div><div class="meta">' + fmtDate(o.paidAt || o.createdAt) + " · pedido " + esc(o.order_nsu) + "</div></div></div>").join("") + "</div>"
+      : emptyHtml("◆", "Nenhum pagamento ainda", "Quando você ativar ou renovar, o histórico aparece aqui.")) +
+    "</section>";
+  wireCardSection();
+}
+
+function cardSectionHtml() {
+  const s = state.salon || {};
+  const publicUrl = location.origin + "/agendar/" + (s.slug || "");
+  return '<section class="section card"><h2>Cartão do seu link</h2>' +
+    '<p class="small muted">Compartilhe no Instagram, no WhatsApp e na recepção: a cliente aponta a câmera para o QR Code e agenda sozinha.</p>' +
+    '<div class="card-preview" id="card-preview">' + logoHtml(s) +
+    "<strong>" + esc(s.name || "Meu salão") + "</strong><span>Agende seu horário</span>" +
+    '<span class="card-url">' + esc(publicUrl.replace(/^https?:\/\//, "")) + "</span></div>" +
+    '<div class="copy-row mt"><input class="input" id="public-url" readonly value="' + esc(publicUrl) + '" aria-label="Link público">' +
+    '<button class="btn btn-primary" id="copy-public">Copiar link</button></div>' +
+    '<div class="row mt"><button class="btn btn-rose" id="card-download">Baixar cartão PNG</button>' +
+    '<button class="btn" id="card-share">Compartilhar cartão</button>' +
+    '<a class="btn" id="card-wa" target="_blank" rel="noopener">Enviar no WhatsApp</a>' +
+    '<a class="btn btn-sm" href="' + esc(publicUrl) + '" target="_blank" rel="noopener">Abrir página do salão</a></div></section>';
+}
+
+let cardDataCache = null;
+async function fetchCardData() {
+  if (!cardDataCache) cardDataCache = await api("/api/salon/card");
+  return cardDataCache;
+}
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
+  const words = String(text || "").split(/\s+/);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = w; }
+    else line = test;
+    if (lines.length >= maxLines) break;
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  lines.forEach((l, i) => ctx.fillText(l, x, y + i * lineHeight));
+  return y + lines.length * lineHeight;
+}
+// Cartão PNG 1080x1350 (formato de post/story) com logo, QR e link.
+async function generateCardPng() {
+  const data = await fetchCardData();
+  const salon = data.salon || {};
+  const W = 1080, H = 1350;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, "#3b1f2e"); grad.addColorStop(0.6, "#5a3348"); grad.addColorStop(1, "#7a4358");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#e8c39a"; ctx.lineWidth = 6;
+  ctx.strokeRect(36, 36, W - 72, H - 72);
+  ctx.textAlign = "center";
+  // Logo circular ou inicial
+  const cx = W / 2, cy = 250, r = 130;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.closePath(); ctx.clip();
+  if (salon.logoDataUrl) {
+    const img = await loadImage(salon.logoDataUrl);
+    const scale = Math.max((r * 2) / img.naturalWidth, (r * 2) / img.naturalHeight);
+    const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+    ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+  } else {
+    ctx.fillStyle = "#fdf8f3"; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    ctx.fillStyle = "#3b1f2e";
+    ctx.font = "150px Georgia, serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(initials(salon.name || "S").slice(0, 1), cx, cy + 8);
+  }
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.strokeStyle = "#e8c39a"; ctx.lineWidth = 5; ctx.stroke();
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#fdf3e7";
+  ctx.font = "bold 76px Georgia, serif";
+  let y = wrapText(ctx, salon.name || "Meu salão", cx, 500, W - 180, 88, 2);
+  ctx.fillStyle = "#e8c39a";
+  ctx.font = "52px Georgia, serif";
+  ctx.fillText("Agende seu horário", cx, y + 30);
+  // QR em caixa branca
+  const qrSize = 430, qrX = cx - qrSize / 2, qrY = y + 90;
+  ctx.fillStyle = "#ffffff";
+  const rad = 36;
+  ctx.beginPath();
+  ctx.roundRect(qrX - 28, qrY - 28, qrSize + 56, qrSize + 56, rad);
+  ctx.fill();
+  if (data.qrSvg) {
+    const qrImg = await loadImage("data:image/svg+xml;charset=utf-8," + encodeURIComponent(data.qrSvg));
+    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+  }
+  ctx.fillStyle = "#fdf3e7";
+  ctx.font = "bold 40px Arial, sans-serif";
+  wrapText(ctx, data.publicUrl.replace(/^https?:\/\//, ""), cx, qrY + qrSize + 110, W - 160, 48, 2);
+  if (salon.whatsapp) {
+    ctx.fillStyle = "#ecd9c8";
+    ctx.font = "38px Arial, sans-serif";
+    const d = digits(salon.whatsapp);
+    const label = d.length >= 10 ? "(" + d.slice(-11, -9) + ") " + d.slice(-9, -4) + "-" + d.slice(-4) : d;
+    ctx.fillText("WhatsApp " + label, cx, H - 90);
+  }
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+function wireCardSection() {
+  const copyBtn = $("#copy-public");
+  if (copyBtn) copyBtn.addEventListener("click", () => copyText($("#public-url").value, "Link copiado!"));
+  const wa = $("#card-wa");
+  if (wa) {
+    fetchCardData().then((d) => { wa.href = d.whatsappShareUrl; }).catch(() => { wa.remove(); });
+  }
+  const download = $("#card-download");
+  if (download) download.addEventListener("click", async () => {
+    download.disabled = true;
+    try {
+      const blob = await generateCardPng();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "cartao-" + ((state.salon && state.salon.slug) || "salao") + ".png";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      toast("Cartão baixado! Compartilhe onde quiser ✿", "ok");
+    } catch (e) { errToast(e); } finally { download.disabled = false; }
+  });
+  const share = $("#card-share");
+  if (share) share.addEventListener("click", async () => {
+    share.disabled = true;
+    try {
+      const data = await fetchCardData();
+      const blob = await generateCardPng();
+      const file = new File([blob], "cartao-" + ((state.salon && state.salon.slug) || "salao") + ".png", { type: "image/png" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: data.salon.name, text: data.shareText });
+      } else if (navigator.share) {
+        await navigator.share({ title: data.salon.name, text: data.shareText, url: data.publicUrl });
+      } else {
+        await copyText(data.publicUrl, "Link copiado! Baixe o cartão PNG para compartilhar a imagem.");
+      }
+    } catch (e) { if (!e || e.name !== "AbortError") errToast(e); }
+    finally { share.disabled = false; }
+  });
+}
+
 /* ---------------- Configurações ---------------- */
 async function pageSettings(page) {
   const salon = await api("/api/salon");
@@ -865,12 +1251,12 @@ async function pageSettings(page) {
   const s = state.salon;
   const publicUrl = location.origin + "/agendar/" + (s.slug || "");
   page.innerHTML = pageHead("Configurações", "Dados do salão, horários, regras e equipe") +
-    '<section class="section card"><h2>Link público de agendamento</h2>' +
-    '<p class="small muted">Compartilhe no Instagram e no WhatsApp: suas clientes agendam sozinhas, sem precisar te chamar.</p>' +
-    '<div class="copy-row"><input class="input" id="public-url" readonly value="' + esc(publicUrl) + '" aria-label="Link público">' +
-    '<button class="btn btn-primary" id="copy-public">Copiar link</button></div>' +
-    '<div class="row mt"><a class="btn btn-sm" href="' + esc(publicUrl) + '" target="_blank" rel="noopener">Abrir página do salão</a>' +
-    '<button class="btn btn-sm" id="share-public">Compartilhar</button></div></section>' +
+    cardSectionHtml() +
+    '<section class="section card"><h2>Foto da logo</h2>' +
+    '<div class="logo-upload"><div id="settings-logo-preview">' + logoHtml(s) + "</div><div>" +
+    field("Trocar logo", '<input class="input" type="file" id="settings-logo" accept="image/png,image/jpeg,image/webp">', "Aparece no painel, na página pública e no cartão. A gente redimensiona para você.") +
+    (s.logoDataUrl ? '<button class="btn btn-sm btn-danger" id="logo-remove" type="button">Remover logo</button>' : "") +
+    "</div></div></section>" +
     '<form id="form-salon"><section class="section card"><h2>Dados do salão</h2>' +
     '<div class="grid2">' + field("Nome do salão", input("name", 'required maxlength="80" value="' + esc(s.name || "") + '"')) +
     field("Link (slug)", input("slug", 'maxlength="50" value="' + esc(s.slug || "") + '"'), "Mudar o link quebra o endereço antigo já compartilhado.") + "</div>" +
@@ -896,10 +1282,29 @@ async function pageSettings(page) {
     '<section class="section card"><h2>Demonstração</h2><p class="small muted">Preenche o salão com serviços, equipe e clientes de exemplo para você testar.</p>' +
     '<button class="btn" data-action="seed">Carregar dados de demonstração</button></section>';
 
-  $("#copy-public").addEventListener("click", () => copyText(publicUrl, "Link copiado!"));
-  $("#share-public").addEventListener("click", async () => {
-    if (navigator.share) { try { await navigator.share({ title: s.name || "Salão Agenda", text: "Agende seu horário online:", url: publicUrl }); } catch (e) { /* cancelado */ } }
-    else copyText(publicUrl, "Link copiado!");
+  wireCardSection();
+  const settingsLogoDraft = { logoDataUrl: "" };
+  wireLogoInput("settings-logo", "settings-logo-preview", settingsLogoDraft);
+  $("#settings-logo").addEventListener("change", async () => {
+    // wireLogoInput já processou; espera um tick e salva se gerou imagem.
+    setTimeout(async () => {
+      if (!settingsLogoDraft.logoDataUrl) return;
+      try {
+        const saved = await api("/api/salon/logo", { method: "POST", body: { logoDataUrl: settingsLogoDraft.logoDataUrl } });
+        state.salon = Object.assign({}, state.salon, saved.salon || saved);
+        cardDataCache = null;
+        toast("Logo atualizada!", "ok"); renderApp();
+      } catch (e) { errToast(e); }
+    }, 60);
+  });
+  const logoRemove = $("#logo-remove");
+  if (logoRemove) logoRemove.addEventListener("click", async () => {
+    try {
+      const saved = await api("/api/salon/logo", { method: "DELETE" });
+      state.salon = Object.assign({}, state.salon, saved.salon || saved);
+      cardDataCache = null;
+      toast("Logo removida.", "ok"); renderApp();
+    } catch (e) { errToast(e); }
   });
   $("#form-salon").addEventListener("submit", async (ev) => {
     ev.preventDefault(); setBusy(ev.target, true);
@@ -945,6 +1350,19 @@ async function renderPublic(slug) {
       '<div class="alert bad">' + esc(e.status === 404 ? "Este salão não foi encontrado. Confira o link recebido." : e.message) + "</div></main>";
     return;
   }
+  if (data.paused) {
+    const s = data.salon || {};
+    document.title = (s.name || "Salão") + " — agendamento online";
+    appEl().innerHTML = '<main class="public-wrap" id="conteudo">' +
+      '<header class="public-hero">' + logoHtml(s) + "<h1>" + esc(s.name || "Nosso salão") + "</h1>" +
+      '<p class="sub">' + esc(data.pausedMessage || "Nosso agendamento online está pausado no momento.") + "</p>" +
+      '<div class="row" style="justify-content:center;margin-top:14px">' +
+      (s.whatsapp ? '<a class="btn btn-rose" href="' + waLink(s.whatsapp, "Olá! Quero marcar um horário.") + '" target="_blank" rel="noopener">Chamar no WhatsApp</a>' : "") +
+      (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "") +
+      "</div></header>" +
+      '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p></main>';
+    return;
+  }
   state.pub = {
     slug, salon: data.salon || {}, services: pickList(data.services, ["services"]),
     professionals: pickList(data.professionals, ["professionals"]),
@@ -955,7 +1373,8 @@ async function renderPublic(slug) {
 function publicHero() {
   const s = state.pub.salon;
   const insta = s.instagram ? String(s.instagram).replace(/^@/, "") : "";
-  return '<header class="public-hero"><div class="logo-mark" aria-hidden="true">S</div>' +
+  document.title = (s.name || "Salão") + " — agende seu horário online";
+  return '<header class="public-hero">' + logoHtml(s) +
     "<h1>" + esc(s.name || "Nosso salão") + "</h1>" +
     '<p class="sub">Agende seu horário online em menos de um minuto ✿</p>' +
     '<div class="row" style="justify-content:center;margin-top:14px">' +
@@ -1056,14 +1475,28 @@ document.addEventListener("click", async (ev) => {
   if (!el) return;
   const action = el.dataset.action, id = el.dataset.id;
   try {
-    if (action === "modal-close") closeModal();
+    if (action === "goto-login") renderAuth("login");
+    else if (action === "goto-sales") renderSales();
+    else if (action === "checkout") await startCheckout(el);
+    else if (action === "return-check") { if (window.__returnCheck) window.__returnCheck(); }
+    else if (action === "goto-panel") {
+      try {
+        const me = await api("/api/me", { noAuthRedirect: true });
+        state.user = me.user; state.salon = me.salon; state.subscription = me.subscription;
+        history.replaceState(null, "", "/");
+        if (state.subscription && state.subscription.status === "pending") renderPending();
+        else { state.tab = "planos"; renderApp(); }
+      } catch (e) { renderAuth("login", "Pagamento conferido! Entre para ver sua agenda."); }
+    }
+    else if (action === "modal-close") closeModal();
     else if (action === "modal-back") { if (ev.target === el) closeModal(); }
     else if (action === "auth") renderAuth(el.dataset.mode);
     else if (action === "tab") { closeModal(); state.tab = el.dataset.tab; renderApp(); window.scrollTo(0, 0); }
     else if (action === "retry") renderPage();
     else if (action === "logout") {
       try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch (e) { /* sai mesmo assim */ }
-      state.user = null; state.salon = null; state.services = []; state.professionals = []; state.clients = [];
+      state.user = null; state.salon = null; state.subscription = null; state.services = []; state.professionals = []; state.clients = [];
+      cardDataCache = null;
       renderAuth("login", "Você saiu. Até logo! ✿");
     }
     else if (action === "seed") confirmModal("Carregar demonstração?", "Serviços, equipe e clientes de exemplo serão adicionados ao salão.", "Carregar", async () => {
@@ -1135,7 +1568,7 @@ document.addEventListener("click", async (ev) => {
 
 document.addEventListener("submit", async (ev) => {
   const form = ev.target;
-  const handled = ["form-login", "form-register", "form-invite", "form-recovery", "form-book"];
+  const handled = ["form-login", "form-sales-register", "form-pending-data", "form-invite", "form-recovery", "form-book"];
   if (!handled.includes(form.id)) return;
   ev.preventDefault(); setBusy(form, true);
   try {
@@ -1143,12 +1576,29 @@ document.addEventListener("submit", async (ev) => {
     if (form.id === "form-login") {
       await afterAuth(await api("/api/auth/login", { method: "POST", body: { email: d.email, password: d.password }, noAuthRedirect: true }));
       toast("Bem-vinda! ✿", "ok");
-    } else if (form.id === "form-register") {
+    } else if (form.id === "form-sales-register") {
       const data = await api("/api/auth/register", { method: "POST", noAuthRedirect: true, body: {
-        salonName: d.salonName, slug: d.slug ? slugify(d.slug) : undefined, name: d.name, email: d.email, password: d.password } });
-      await afterAuth(data);
-      if (data.recoveryCodes && data.recoveryCodes.length) showRecoveryCodes(data.recoveryCodes);
-      else toast("Salão criado! Bem-vinda ✿", "ok");
+        salonName: d.salonName, slug: d.slug ? slugify(d.slug) : undefined, name: d.name,
+        email: d.email, password: d.password, whatsapp: d.whatsapp || undefined,
+        address: d.address || undefined, instagram: d.instagram || undefined,
+        logoDataUrl: salesDraft.logoDataUrl || undefined } });
+      state.user = data.user; state.salon = data.salon; state.subscription = data.subscription;
+      const goCheckout = () => { renderPending(); startCheckout($('[data-action="checkout"]')); };
+      if (data.recoveryCodes && data.recoveryCodes.length) {
+        renderPending();
+        showRecoveryCodes(data.recoveryCodes, goCheckout);
+        const okBtn = $("#codes-ok");
+        if (okBtn) okBtn.textContent = "Já guardei — ir para o pagamento";
+      } else goCheckout();
+    } else if (form.id === "form-pending-data") {
+      const payload = { whatsapp: d.whatsapp || "", instagram: d.instagram || "", address: d.address || "" };
+      if (salesDraft.logoDataUrl) payload.logoDataUrl = salesDraft.logoDataUrl;
+      const saved = await api("/api/salon", { method: "PUT", body: payload });
+      state.salon = Object.assign({}, state.salon, saved.salon || saved);
+      salesDraft.logoDataUrl = "";
+      cardDataCache = null;
+      toast("Dados salvos! Agora é só ativar ✿", "ok");
+      renderPending();
     } else if (form.id === "form-invite") {
       await afterAuth(await api("/api/auth/accept-invite", { method: "POST", noAuthRedirect: true, body: {
         code: d.code, name: d.name, email: d.email, password: d.password } }));

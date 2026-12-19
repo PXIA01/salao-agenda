@@ -7,9 +7,34 @@ const NOW = new Date('2026-12-21T12:00:00.000Z');
 const TODAY = '2026-12-21'; // segunda
 const TOMORROW = '2026-12-22';
 
+// Mock InfinitePay: cria link e confirma pagamento de R$ 100,00 exatos.
+// Testes do fluxo pago sobrescrevem fetchImpl com cenários próprios.
+function mockInfinitePayPaid(calls) {
+  return async (url, init) => {
+    const payload = JSON.parse(init.body);
+    if (calls) calls.push({ url, payload });
+    const reply = (data) => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify(data),
+    });
+    if (url.endsWith('/links')) {
+      return reply({ url: `https://checkout.infinitepay.io/${payload.order_nsu}`, slug: `slug-${payload.order_nsu}` });
+    }
+    if (url.endsWith('/payment_check')) {
+      return reply({ success: true, paid: true, amount: 10000, paid_amount: 10000, capture_method: 'pix' });
+    }
+    return reply({});
+  };
+}
+
 function makeApp(extra = {}) {
   const store = extra.store || new MemoryStore();
-  const app = createApp({ store, now: () => new Date(NOW), env: {}, ...extra });
+  const app = createApp({
+    store, now: () => new Date(NOW),
+    env: { PUBLIC_URL: 'https://salao.test', INFINITEPAY_HANDLE: 'arantedev' },
+    fetchImpl: mockInfinitePayPaid(),
+    ...extra,
+  });
   return { app, store };
 }
 
@@ -50,7 +75,17 @@ async function registerSalon(app, overrides = {}) {
     email: 'maria@salao.test', password: 'senha-forte-1', ...overrides,
   });
   if (res.status !== 201) throw new Error(`register falhou: ${JSON.stringify(res.body)}`);
-  return { c, ...res.body };
+  // Salão novo nasce aguardando pagamento: ativa pelo checkout mock para
+  // os testes de agenda/financeiro rodarem com a assinatura ativa.
+  const checkout = await c.post('/api/checkout', {});
+  if (checkout.status !== 201) throw new Error(`checkout falhou: ${JSON.stringify(checkout.body)}`);
+  const confirm = await c.post('/api/checkout/confirm', {
+    order_nsu: checkout.body.order.order_nsu,
+    transaction_nsu: 'txn-teste', slug: `slug-${checkout.body.order.order_nsu}`,
+  });
+  if (!confirm.body.paid) throw new Error(`confirm falhou: ${JSON.stringify(confirm.body)}`);
+  const me = await c.get('/api/me');
+  return { c, ...res.body, user: me.body.user, salon: me.body.salon, subscription: me.body.subscription };
 }
 
 // Salão com 1 serviço (60min, R$100) + 1 profissional (40% comissão) vinculados.
@@ -67,4 +102,4 @@ async function setupSalon(app, overrides = {}) {
   return { ...base, svc, prof, cli };
 }
 
-module.exports = { makeApp, client, registerSalon, setupSalon, NOW, TODAY, TOMORROW };
+module.exports = { makeApp, client, registerSalon, setupSalon, mockInfinitePayPaid, NOW, TODAY, TOMORROW };

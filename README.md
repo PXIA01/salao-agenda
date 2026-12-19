@@ -1,10 +1,11 @@
-# Salão Agenda — backend
+# Salão Agenda — app pago de agendamento para salões
 
-API JSON de agendamento para salões de beleza: agenda com prevenção de
-conflito, página pública de agendamento, financeiro com comissão, mensagens
-de WhatsApp (prévia, sem envio automático) e dashboard. Node sem framework,
-única dependência: `pg`. Frontend estático em `public/` (outro agente);
-este README cobre backend e deploy.
+Página de vendas pública → cadastro do salão (nome, dados e foto da logo) →
+checkout InfinitePay de **R$ 100,00 por 30 dias de agenda ativa** → painel
+com agenda sem conflito, link público de agendamento, cartão compartilhável
+com QR Code, financeiro com comissão, mensagens de WhatsApp (prévia, sem
+envio automático) e dashboard. Node sem framework; dependências: `pg` e
+`qrcode-generator` (QR local, sem rede). Frontend estático em `public/`.
 
 ## Rodar local
 
@@ -36,12 +37,19 @@ Netlify Function não perdem escrita uma da outra.
    - `COOKIE_SECURE=1` (opcional; força cookie `Secure` mesmo sem NODE_ENV).
    - `TZ_NAME=America/Boa_Vista` (opcional; é o padrão — "hoje" e a
      antecedência mínima/máxima usam esse fuso).
+   - `INFINITEPAY_HANDLE=arantedev` (checkout de ativação/renovação;
+     é o padrão no código, cadastre para deixar explícito).
+   - `PUBLIC_URL=https://salao-agenda-pxia01.netlify.app` (base dos
+     links de retorno/webhook do checkout e do cartão; em produção esse
+     já é o padrão, cadastre para deixar explícito).
 4. Faça o deploy e confira `https://SEU-SITE.netlify.app/api/health` —
    precisa responder `{"ok":true,"database":"ok"}`. Se responder 503
    `database_unavailable`, a `DATABASE_URL` está errada/ausente: recopiar do
    Neon (com pooling), salvar nos 4 contextos e fazer novo deploy.
-5. Cadastre o salão pela tela inicial; a página pública de agendamento fica
-   em `https://SEU-SITE.netlify.app/agendar/<slug-do-salao>`.
+5. A raiz `/` é a página de vendas: o cliente cadastra o salão, paga
+   R$ 100,00 no checkout InfinitePay e volta com a agenda ativa por
+   30 dias. A página pública de agendamento fica em
+   `https://SEU-SITE.netlify.app/agendar/<slug-do-salao>`.
 
 Nenhum plano pago nem cartão é necessário: Netlify Free + Neon Free bastam
 para começar (limites abaixo).
@@ -71,6 +79,32 @@ horários do dia em minutos (`startMin`, 600 = 10:00), datas `AAAA-MM-DD`.
 | `GET /api/dashboard?date` | equipe | hoje, próximos, faturamento dia/mês, ocupação %, faltas, top serviços, aniversariantes, retorno 45+ dias |
 | `POST /api/messages/generate` | equipe | confirmação/lembrete/remarcação/aniversário/retorno → `{text, whatsapp, waLink}` (prévia; quem envia é a pessoa) |
 | `POST /api/seed` | dono | dados de demonstração `demo:true`, idempotente |
+| `GET /api/plan` | público | preço claro: 10000 centavos / 30 dias, renovação manual |
+| `POST /api/checkout` | dono/gerente | cria pedido persistido + link InfinitePay (R$ 100) |
+| `POST /api/checkout/confirm` · `GET /api/checkout/status` | logado / retorno | confirma no `payment_check`; ativa só com `paid:true` e 10000 exatos |
+| `POST /api/webhooks/infinitepay` | InfinitePay | aviso nunca ativa sozinho; confirma no `payment_check`; estorno/chargeback revoga os dias do pedido |
+| `GET /api/subscription` · `GET /api/orders` | equipe | status/vencimento e histórico de pedidos |
+| `POST/DELETE /api/salon/logo` | dono/gerente | logo PNG/JPG/WebP até 300 KB (magic bytes conferidos) |
+| `GET /api/salon/card` | equipe | dados do cartão compartilhável + QR SVG local |
+
+## Assinatura e migração
+
+- Salão novo nasce **pendente**: completa dados/logo e paga; agenda,
+  clientes, financeiro e link público só liberam com o pagamento
+  confirmado (webhook ou retorno, sempre via `payment_check` com
+  `paid:true` e valor exato de 10000 centavos; duplicidade não ativa
+  duas vezes).
+- Ativação/renovação soma **30 dias** ao maior entre agora e o
+  vencimento atual. **Sem renovação automática.**
+- Vencido entra em **modo leitura**: consulta e exporta tudo, mutações
+  retornam 402 e o link público pausa com mensagem elegante e botão de
+  WhatsApp. Nenhum dado é apagado.
+- **Legado**: salão criado antes da versão paga (sem `subscription`,
+  como a conta de teste já publicada) continua ativo sem vencimento e
+  com o link no ar; ao renovar pelo checkout, passa a ter vencimento
+  normal de 30 dias.
+- Estorno/chargeback revoga só os dias daquele pedido, sem apagar dias
+  de outras ativações.
 
 ## Limites honestos
 
@@ -82,7 +116,12 @@ horários do dia em minutos (`startMin`, 600 = 10:00), datas `AAAA-MM-DD`.
 - **Sem envio automático de WhatsApp** e sem e-mail de recuperação de senha:
   mensagens são prévias com link `wa.me`; recuperação é por código guardado
   pela pessoa.
-- **Sem pagamento online do cliente final**: o financeiro registra
-  sinal/pagamento feitos fora do app (Pix, dinheiro, cartão na maquininha).
+- **Pagamento online é só da assinatura do salão** (R$ 100/30 dias via
+  InfinitePay, sem chave de API). O financeiro do salão continua
+  registrando sinal/pagamento das clientes feitos fora do app (Pix,
+  dinheiro, cartão na maquininha).
+- **Logo guardada no estado** (data URL até 300 KB, comprimida no
+  navegador): simples e sem storage externo, mas entra no documento
+  JSONB — logo gigante é recusada de propósito.
 - Backup é responsabilidade do dono da conta Neon (o plano free tem
   retenção curta de point-in-time restore).
