@@ -154,13 +154,14 @@ test('Netlify Function adapta evento e devolve CSV como texto', async () => {
   assert.equal(reg.statusCode, 201);
   assert.match(reg.headers['set-cookie'], /HttpOnly/);
   const cookie = reg.headers['set-cookie'].split(';')[0];
+  // Salão novo nasce aguardando pagamento: financeiro fica bloqueado (402)
+  // até o checkout InfinitePay confirmar os R$ 100,00.
   const csv = await handler({
     httpMethod: 'GET', path: '/api/finance/export.csv', queryStringParameters: {},
     headers: { cookie, host: 'x.netlify.app' }, body: '',
   });
-  assert.equal(csv.statusCode, 200);
-  assert.match(csv.headers['content-type'], /text\/csv/);
-  assert.match(csv.body, /data;cliente/);
+  assert.equal(csv.statusCode, 402);
+  assert.equal(JSON.parse(csv.body).error, 'payment_required');
   require('node:fs').rmSync(process.env.DATA_FILE, { force: true });
 });
 
