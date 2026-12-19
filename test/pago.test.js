@@ -83,7 +83,7 @@ test('cadastro nasce pendente: sem acesso completo e link público pausado', asy
     salonName: 'Outro', name: 'X', email: 'ana@pago.test', password: 'senha-forte-1',
   });
   assert.equal(dupEmail.status, 409);
-  assert.match(dupEmail.body.message, /continuar o pagamento/);
+  assert.match(dupEmail.body.message, /já tem um salão cadastrado/);
 });
 
 test('checkout cria pedido persistido e link InfinitePay de 10000 centavos', async () => {
