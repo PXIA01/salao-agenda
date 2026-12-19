@@ -1,0 +1,24 @@
+# Salão Agenda — Netlify (frontend estático em public/ + API em Functions)
+# Variável obrigatória no painel da Netlify: DATABASE_URL (Neon Postgres).
+[build]
+  # Copia o frontend para dist/ (se public/ ainda não existir, publica vazio
+  # e a API continua funcionando).
+  command = "mkdir -p dist && (cp -R public/. dist/ 2>/dev/null || true)"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+  external_node_modules = ["pg"]
+  included_files = ["lib/**"]
+
+# API primeiro; depois o fallback da SPA (inclui /agendar/:slug).
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
