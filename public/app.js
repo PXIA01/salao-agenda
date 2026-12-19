@@ -49,7 +49,62 @@ const canFinance = () => isOwner();
 const canSettings = () => isOwner();
 
 /* ---------------- API ---------------- */
-class ApiError extends Error { constructor(msg, status, data) { super(msg); this.status = status; this.data = data; } }
+// Erros conhecidos traduzidos para pt-BR amigável: a interface nunca mostra
+// código técnico (email_taken, payment_required etc.) para a usuária.
+const ERROR_MESSAGES = {
+  email_taken: "Este e-mail já tem um salão cadastrado. Entre com sua conta ou use outro e-mail para criar um novo salão.",
+  slug_taken: "Este endereço do link já está sendo usado por outro salão. Escolha outro endereço para o seu link.",
+  payment_required: "Sua agenda ainda não está ativa. Ative por R$ 100,00 (30 dias) para liberar agenda, clientes e link público.",
+  subscription_inactive: "A agenda deste salão está pausada no momento. Peça para a dona ativar ou renovar para voltar a agendar.",
+  subscription_expired: "Sua agenda venceu e está em modo leitura. Renove por R$ 100,00 (30 dias) para voltar a agendar.",
+  invalid_credentials: "E-mail ou senha incorretos. Confira e tente de novo.",
+  unauthorized: "Sua sessão expirou. Entre novamente para continuar.",
+  forbidden: "Você não tem permissão para fazer isso nesta conta.",
+  not_found: "Não encontramos o que você procura. Confira e tente de novo.",
+  validation: "Confira os dados preenchidos e tente de novo.",
+  rate_limited: "Muitas tentativas seguidas. Aguarde alguns minutos e tente de novo.",
+  invalid_code: "Código de recuperação inválido ou já usado. Confira o código guardado e tente de novo.",
+  invalid_invite: "Convite inválido ou expirado. Peça um novo convite ao salão.",
+  slot_taken: "Esse horário acabou de ser ocupado. Escolha outro horário, por favor.",
+  closed: "O salão não atende nesse dia ou horário. Escolha outro horário.",
+  break: "Esse horário cai no intervalo do salão. Escolha outro horário.",
+  blocked: "Esse horário está bloqueado na agenda. Escolha outro horário.",
+  too_soon: "Esse horário está muito perto. Escolha um horário com mais antecedência.",
+  too_far: "Ainda não abrimos agendamentos para essa data. Escolha uma data mais próxima.",
+  conflict: "Não foi possível concluir porque algo mudou na agenda. Confira e tente de novo.",
+  csrf: "Por segurança, recarregue a página e tente de novo.",
+  unsupported_media_type: "Não conseguimos ler esse envio. Recarregue a página e tente de novo.",
+  invalid_json: "Não conseguimos ler esse envio. Recarregue a página e tente de novo.",
+  checkout_unavailable: "Não foi possível abrir o pagamento agora. Tente de novo em instantes.",
+  unknown_order: "Não encontramos esse pagamento. Se você já pagou, aguarde um minuto e verifique de novo.",
+  database_unavailable: "Estamos com uma instabilidade no servidor. Aguarde um instante e tente de novo.",
+  internal: "Algo deu errado por aqui. Aguarde um instante e tente de novo.",
+};
+// Mensagem do servidor só é exibida se for texto humano; código técnico
+// (snake_case, sem espaços) nunca vai para a tela.
+const looksTechnical = (s) => typeof s !== "string" || !s.trim() || /^[a-z0-9]+(_[a-z0-9]+)*$/.test(s.trim());
+function friendlyErrorMessage(data, status) {
+  const code = data && typeof data.error === "string" ? data.error : "";
+  const serverMsg = data && typeof data.message === "string" ? data.message.trim() : "";
+  // Códigos com texto próprio na interface vencem a mensagem do servidor.
+  if (code === "email_taken" || code === "slug_taken") return ERROR_MESSAGES[code];
+  if (serverMsg && !looksTechnical(serverMsg)) return serverMsg;
+  if (ERROR_MESSAGES[code]) return ERROR_MESSAGES[code];
+  if (status === 401) return ERROR_MESSAGES.unauthorized;
+  if (status === 402) return ERROR_MESSAGES.payment_required;
+  if (status === 403) return ERROR_MESSAGES.forbidden;
+  if (status === 404) return ERROR_MESSAGES.not_found;
+  if (status === 409) return ERROR_MESSAGES.conflict;
+  if (status === 429) return ERROR_MESSAGES.rate_limited;
+  if (status >= 500) return ERROR_MESSAGES.internal;
+  return "Algo deu errado. Confira os dados e tente de novo.";
+}
+class ApiError extends Error {
+  constructor(msg, status, data) {
+    super(msg); this.status = status; this.data = data;
+    this.code = data && typeof data.error === "string" ? data.error : "";
+  }
+}
 async function api(path, opts) {
   opts = opts || {};
   const init = { method: opts.method || "GET", credentials: "same-origin", headers: {} };
@@ -61,7 +116,7 @@ async function api(path, opts) {
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch (e) { data = { message: text }; } }
   if (!res.ok) {
-    const msg = (data && (data.error || data.message)) || ("Erro " + res.status + ". Tente novamente.");
+    const msg = friendlyErrorMessage(data, res.status);
     if (res.status === 401 && state.user && !opts.noAuthRedirect) {
       state.user = null; state.salon = null;
       toast("Sua sessão expirou. Entre novamente.", "err");
@@ -333,7 +388,7 @@ async function renderReturn() {
 }
 
 /* ---------------- Autenticação ---------------- */
-function renderAuth(mode, extra) {
+function renderAuth(mode, extra, prefillEmail) {
   mode = mode || "login";
   const titles = {
     login: ["Bem-vinda de volta", "Entre para ver a agenda do seu salão."],
@@ -345,7 +400,7 @@ function renderAuth(mode, extra) {
   let body = "";
   if (mode === "login") {
     body = '<form id="form-login">' +
-      field("E-mail", input("email", 'type="email" required autocomplete="email" placeholder="voce@exemplo.com"')) +
+      field("E-mail", input("email", 'type="email" required autocomplete="email" placeholder="voce@exemplo.com"' + (prefillEmail ? ' value="' + esc(prefillEmail) + '"' : ""))) +
       field("Senha", input("password", 'type="password" required autocomplete="current-password" placeholder="Sua senha"')) +
       '<button class="btn btn-primary btn-block" type="submit">Entrar</button>' +
       '<div class="auth-links"><button type="button" class="linkbtn" data-action="auth" data-mode="recovery">Esqueci minha senha</button>' +
@@ -1092,7 +1147,7 @@ async function pagePlans(page) {
     (orders.length
       ? '<div class="list">' + orders.map((o) =>
           '<div class="item"><div class="main"><div class="title">' + money(o.amountCents) + " · " +
-          esc({ paid: "Pago", pending: "Aguardando", payment_not_confirmed: "Não confirmado", refunded: "Estornado", canceled: "Cancelado", checkout_error: "Checkout não abriu" }[o.status] || o.status) +
+          esc({ paid: "Pago", pending: "Aguardando", payment_not_confirmed: "Não confirmado", refunded: "Estornado", canceled: "Cancelado", checkout_error: "Checkout não abriu" }[o.status] || "Atualizando") +
           '</div><div class="meta">' + fmtDate(o.paidAt || o.createdAt) + " · pedido " + esc(o.order_nsu) + "</div></div></div>").join("") + "</div>"
       : emptyHtml("◆", "Nenhum pagamento ainda", "Quando você ativar ou renovar, o histórico aparece aqui.")) +
     "</section>";
@@ -1476,6 +1531,10 @@ document.addEventListener("click", async (ev) => {
   const action = el.dataset.action, id = el.dataset.id;
   try {
     if (action === "goto-login") renderAuth("login");
+    else if (action === "login-with-email") {
+      renderAuth("login", "Entre com a conta que você já tem para ativar ou renovar sua agenda.", el.dataset.email || "");
+      const pw = $('#form-login input[name="password"]'); if (pw) setTimeout(() => pw.focus(), 30);
+    }
     else if (action === "goto-sales") renderSales();
     else if (action === "checkout") await startCheckout(el);
     else if (action === "return-check") { if (window.__returnCheck) window.__returnCheck(); }
@@ -1615,7 +1674,23 @@ document.addEventListener("submit", async (ev) => {
       p.result = data.appointment || data.booking || data;
       p.step = 5; drawPublic(); window.scrollTo(0, 0);
     }
-  } catch (e) { errToast(e); setBusy(form, false); }
+  } catch (e) {
+    setBusy(form, false);
+    const emailInput = form.querySelector('input[name="email"]');
+    if (e && e.code === "email_taken" && emailInput) {
+      let box = form.querySelector(".form-error");
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "alert bad form-error";
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) form.insertBefore(box, submitBtn); else form.appendChild(box);
+      }
+      box.innerHTML = esc(e.message) +
+        '<div style="margin-top:10px"><button type="button" class="btn btn-primary" data-action="login-with-email" data-email="' +
+        esc(emailInput.value.trim()) + '">Entrar com este e-mail</button></div>';
+      box.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else errToast(e);
+  }
 });
 
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeModal(); });
