@@ -3,7 +3,7 @@
     "pg": "^8.13.0",
     "qrcode-generator": "1.4.4"
   },
-  "description": "Salão Agenda — app pago de agendamento para salões (R$ 100/30 dias via InfinitePay; Netlify Functions + Neon Postgres)",
+  "description": "Salão Agenda — app pago de agendamento para salões (Básico R$ 100 único sem expiração; Empresarial/Enterprise com manutenção de 30 dias via InfinitePay; Netlify Functions + Neon Postgres)",
   "engines": {
     "node": ">=18"
   },

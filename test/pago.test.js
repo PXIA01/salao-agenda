@@ -1,4 +1,9 @@
 'use strict';
+// Semântica atual (ver lib/app.js e test/planos.test.js): o Básico é
+// R$ 100,00 ÚNICO, sem mensalidade, sem manutenção e sem expiração
+// (planEndsAt/daysLeft sempre null). Não há "renovação" do Básico: um novo
+// checkout só existe como upgrade (diferença de ativação) para
+// Empresarial/Enterprise, que incluem os primeiros 30 dias de manutenção.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { makeApp, client, registerSalon, setupSalon, NOW } = require('./helpers');
@@ -39,20 +44,34 @@ async function registerPending(app, overrides = {}) {
   return { c, ...res.body };
 }
 
-test('plano público: R$ 100,00 por 30 dias, sem renovação automática', async () => {
+test('plano público: Básico R$ 100,00 único, sem mensalidade nem expiração', async () => {
   const { app } = makeApp();
   const res = await client(app).get('/api/plan');
   assert.equal(res.status, 200);
   assert.equal(res.body.priceCents, 10000);
-  assert.equal(res.body.days, 30);
+  assert.equal(res.body.days, null); // nenhum plano expira
   assert.equal(res.body.priceLabel, 'R$ 100,00');
+  assert.equal(res.body.plan.id, 'basico');
+  assert.equal(res.body.plan.activationCents, 10000);
+  assert.equal(res.body.plan.maintenanceCents, 0);
+  assert.equal(res.body.plan.maintenanceDays, null);
+  assert.equal(res.body.plan.maintenanceIncludedDays, 0);
+  assert.equal(res.body.plan.expires, false);
+  assert.equal(res.body.plan.billing.type, 'one_time');
+  assert.equal(res.body.plan.billing.autoRenew, false);
+  assert.match(res.body.message, /R\$ 100,00 único, sem mensalidade e sem expiração/);
   assert.match(res.body.message, /Sem renovação automática/);
+  assert.match(res.body.upgradeRule, /diferença de ativação/);
+  assert.match(res.body.maintenanceRule, /primeiros 30 dias/);
 });
 
 test('cadastro nasce pendente: sem acesso completo e link público pausado', async () => {
   const { app } = makeApp();
   const { c, salon, subscription } = await registerPending(app);
   assert.equal(subscription.status, 'pending');
+  assert.equal(subscription.planId, 'basico');
+  assert.equal(subscription.planEndsAt, null);
+  assert.equal(subscription.maintenanceStatus, 'pending_activation');
   assert.equal(salon.logoDataUrl, PNG_1PX);
   assert.equal(salon.whatsapp, '92988887777');
   // completa dados/logo pode; agenda/serviços/financeiro não
@@ -95,9 +114,12 @@ test('checkout cria pedido persistido e link InfinitePay de 10000 centavos', asy
   assert.match(res.body.checkoutUrl, /^https:\/\/checkout\.infinitepay\.io\//);
   assert.equal(res.body.order.amountCents, 10000);
   assert.equal(res.body.order.status, 'pending');
+  assert.equal(res.body.order.type, 'activation');
+  assert.equal(res.body.order.planId, 'basico');
   const links = mock.calls.find((x) => x.url.endsWith('/links'));
   assert.equal(links.payload.handle, 'arantedev');
   assert.equal(links.payload.items[0].price, 10000);
+  assert.match(links.payload.items[0].description, /ativação do plano Básico/);
   assert.equal(links.payload.order_nsu, res.body.order.order_nsu);
   assert.match(links.payload.redirect_url, /^https:\/\/salao\.test\/pagamento\/retorno\?order_nsu=/);
   assert.equal(links.payload.webhook_url, 'https://salao.test/api/webhooks/infinitepay');
@@ -105,7 +127,7 @@ test('checkout cria pedido persistido e link InfinitePay de 10000 centavos', asy
   assert.equal(store.state.orders[0].checkoutUrl, res.body.checkoutUrl);
 });
 
-test('webhook falso e valor errado não ativam; pago exato ativa 30 dias uma vez', async () => {
+test('webhook falso e valor errado não ativam; pago exato ativa o Básico sem expiração, uma vez', async () => {
   let check = { success: true, paid: false, amount: 10000, paid_amount: 0 };
   const mock = mockInfinitePay({ check: () => check });
   const { app } = makeApp({ fetchImpl: mock.fetchImpl });
@@ -120,20 +142,35 @@ test('webhook falso e valor errado não ativam; pago exato ativa 30 dias uma vez
   assert.equal(res.status, 200);
   assert.equal(res.body.paid, false);
   assert.equal((await c.get('/api/subscription')).body.subscription.status, 'pending');
-  // pago, mas valor errado
+  // pago, mas valor errado nos dois campos
   check = { success: true, paid: true, amount: 9999, paid_amount: 9999 };
   res = await hook();
   assert.equal(res.body.paid, false);
   assert.equal((await c.get('/api/subscription')).body.subscription.status, 'pending');
-  // pago exato: ativa 30 dias a partir de agora
+  // amount exato mas paid_amount divergente também não ativa
+  check = { success: true, paid: true, amount: 10000, paid_amount: 9999 };
+  res = await hook();
+  assert.equal(res.body.paid, false);
+  assert.equal((await c.get('/api/subscription')).body.subscription.status, 'pending');
+  // paid_amount ausente também não ativa (exige os dois campos exatos)
+  check = { success: true, paid: true, amount: 10000 };
+  res = await hook();
+  assert.equal(res.body.paid, false);
+  assert.equal((await c.get('/api/subscription')).body.subscription.status, 'pending');
+  // pago exato: ativa o Básico sem vencimento e sem manutenção
   check = PAID;
   res = await hook();
   assert.equal(res.body.paid, true);
   const sub = (await c.get('/api/subscription')).body.subscription;
   assert.equal(sub.status, 'active');
-  assert.equal(Date.parse(sub.planEndsAt) - NOW.getTime(), 30 * 86400000);
-  assert.equal(sub.daysLeft, 30);
-  // webhook duplicado + retorno não duplicam dias nem salão
+  assert.equal(sub.planId, 'basico');
+  assert.equal(sub.planEndsAt, null);
+  assert.equal(sub.daysLeft, null);
+  assert.equal(sub.expires, false);
+  assert.equal(sub.maintenanceStatus, 'not_applicable');
+  assert.equal(sub.maintenanceEndsAt, null);
+  assert.ok(sub.activatedAt);
+  // webhook duplicado + retorno não reativam nem mudam a assinatura
   res = await hook();
   assert.equal(res.body.paid, true);
   const confirm = await c.post('/api/checkout/confirm', {
@@ -142,7 +179,20 @@ test('webhook falso e valor errado não ativam; pago exato ativa 30 dias uma vez
   assert.equal(confirm.body.paid, true);
   assert.equal(confirm.body.already, true);
   const sub2 = (await c.get('/api/subscription')).body.subscription;
-  assert.equal(sub2.planEndsAt, sub.planEndsAt);
+  assert.equal(sub2.planEndsAt, null);
+  assert.equal(sub2.activatedAt, sub.activatedAt);
+  assert.equal(sub2.maintenanceEndsAt, null);
+  // Básico ativo não tem renovação nem manutenção a cobrar de novo
+  const again = await c.post('/api/checkout', {});
+  assert.equal(again.status, 409);
+  assert.equal(again.body.error, 'already_active');
+  const samePlan = await c.post('/api/checkout', { planId: 'basico' });
+  assert.equal(samePlan.status, 409);
+  assert.equal(samePlan.body.error, 'already_active');
+  const maint = await c.post('/api/checkout', { type: 'maintenance' });
+  assert.equal(maint.status, 409);
+  assert.equal(maint.body.error, 'maintenance_not_applicable');
+  assert.equal((await c.get('/api/orders')).body.orders.length, 1);
   // acesso completo e link público liberados
   assert.equal((await c.post('/api/services', { name: 'Corte', durationMin: 60, priceCents: 8000 })).status, 201);
   const pub = await client(app).get(`/api/public/${salon.slug}`);
@@ -153,92 +203,141 @@ test('webhook falso e valor errado não ativam; pago exato ativa 30 dias uma vez
   assert.equal(unknown.status, 400);
 });
 
-test('retorno/status confirma sem sessão e renovação soma dias sem perder restantes', async () => {
-  const { app } = makeApp(); // mock padrão pago
+test('retorno/status confirma sem sessão; Básico não renova, upgrade paga só a diferença', async () => {
+  const { app } = makeApp(); // mock padrão pago no valor exato do pedido
   const { c } = await registerPending(app);
   const first = await c.post('/api/checkout', {});
+  assert.equal(first.body.order.type, 'activation');
+  assert.equal(first.body.order.amountCents, 10000);
   const nsu1 = first.body.order.order_nsu;
   const status = await client(app).get(
     `/api/checkout/status?order_nsu=${nsu1}&transaction_nsu=txn-9&slug=slug-${nsu1}`,
   );
   assert.equal(status.body.paid, true);
-  const ends1 = status.body.subscription.planEndsAt;
-  // renovar: +30 dias sobre o vencimento atual (total 60 a partir de agora)
-  const second = await c.post('/api/checkout', {});
+  assert.equal(status.body.subscription.status, 'active');
+  assert.equal(status.body.subscription.planId, 'basico');
+  assert.equal(status.body.subscription.planEndsAt, null);
+  assert.equal(status.body.subscription.maintenanceStatus, 'not_applicable');
+  // status repetido é idempotente (retorno recarregado não cobra nem muda nada)
+  const status2 = await client(app).get(
+    `/api/checkout/status?order_nsu=${nsu1}&transaction_nsu=txn-9&slug=slug-${nsu1}`,
+  );
+  assert.equal(status2.body.paid, true);
+  assert.equal(status2.body.already, true);
+  // não existe renovação do Básico: checkout vazio/mesmo plano/manutenção = 409
+  assert.equal((await c.post('/api/checkout', {})).body.error, 'already_active');
+  assert.equal((await c.post('/api/checkout', { planId: 'basico' })).body.error, 'already_active');
+  assert.equal((await c.post('/api/checkout', { type: 'maintenance' })).body.error, 'maintenance_not_applicable');
+  // o próximo pagamento possível é o upgrade: só a diferença de ativação
+  // (Empresarial R$ 300,00 - Básico R$ 100,00 = R$ 200,00), com os primeiros
+  // 30 dias de manutenção incluídos e ainda sem expiração do plano.
+  const second = await c.post('/api/checkout', { type: 'upgrade', planId: 'empresarial' });
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.equal(second.body.order.type, 'upgrade');
+  assert.equal(second.body.order.fromPlanId, 'basico');
+  assert.equal(second.body.order.planId, 'empresarial');
+  assert.equal(second.body.order.amountCents, 20000);
   const nsu2 = second.body.order.order_nsu;
   const confirm2 = await c.post('/api/checkout/confirm', {
     order_nsu: nsu2, transaction_nsu: 'txn-10', slug: `slug-${nsu2}`,
   });
   assert.equal(confirm2.body.paid, true);
-  assert.equal(Date.parse(confirm2.body.subscription.planEndsAt) - Date.parse(ends1), 30 * 86400000);
+  assert.equal(confirm2.body.subscription.planId, 'empresarial');
+  assert.equal(confirm2.body.subscription.planEndsAt, null);
+  assert.equal(confirm2.body.subscription.maintenanceStatus, 'active');
+  assert.equal(Date.parse(confirm2.body.subscription.maintenanceEndsAt) - NOW.getTime(), 30 * 86400000);
   const orders = await c.get('/api/orders');
   assert.equal(orders.body.orders.length, 2);
-  assert.ok(orders.body.orders.every((o) => o.status === 'paid' && o.amountCents === 10000));
+  assert.deepEqual(
+    orders.body.orders.map((o) => [o.type, o.amountCents, o.status]).sort(),
+    [['activation', 10000, 'paid'], ['upgrade', 20000, 'paid']].sort(),
+  );
 });
 
-test('estorno revoga só os dias daquele pedido', async () => {
+test('estorno revoga só o efeito daquele pedido (upgrade volta ao Básico; ativação volta a pendente)', async () => {
   const { app } = makeApp();
-  const { c } = await registerPending(app);
-  const pay = async (txn) => {
-    const co = await c.post('/api/checkout', {});
+  const { c, salon } = await registerPending(app);
+  const pay = async (body, txn) => {
+    const co = await c.post('/api/checkout', body);
+    assert.equal(co.status, 201, JSON.stringify(co.body));
     const nsu = co.body.order.order_nsu;
-    await c.post('/api/checkout/confirm', { order_nsu: nsu, transaction_nsu: txn, slug: `slug-${nsu}` });
+    const confirm = await c.post('/api/checkout/confirm', {
+      order_nsu: nsu, transaction_nsu: txn, slug: `slug-${nsu}`,
+    });
+    assert.equal(confirm.body.paid, true, JSON.stringify(confirm.body));
     return nsu;
   };
-  const nsu1 = await pay('txn-a');
-  const nsu2 = await pay('txn-b');
+  const nsu1 = await pay({}, 'txn-a'); // ativação Básico R$ 100,00
+  const nsu2 = await pay({ type: 'upgrade', planId: 'empresarial' }, 'txn-b'); // diferença R$ 200,00
   let sub = (await c.get('/api/subscription')).body.subscription;
-  assert.equal(Date.parse(sub.planEndsAt) - NOW.getTime(), 60 * 86400000);
-  // estorna a renovação: volta a 30 dias, continua ativa
+  assert.equal(sub.planId, 'empresarial');
+  assert.equal(sub.planEndsAt, null);
+  assert.equal(Date.parse(sub.maintenanceEndsAt) - NOW.getTime(), 30 * 86400000);
+  // estorna o upgrade: volta ao Básico ativo, sem manutenção e sem expiração
   let res = await client(app).post('/api/webhooks/infinitepay', { order_nsu: nsu2, event: 'refunded' });
   assert.equal(res.body.refunded, true);
   sub = (await c.get('/api/subscription')).body.subscription;
   assert.equal(sub.status, 'active');
-  assert.equal(Date.parse(sub.planEndsAt) - NOW.getTime(), 30 * 86400000);
-  // estorna a primeira compra: volta a aguardando pagamento
+  assert.equal(sub.planId, 'basico');
+  assert.equal(sub.planEndsAt, null);
+  assert.equal(sub.maintenanceStatus, 'not_applicable');
+  assert.equal(sub.features.agente24h, false);
+  assert.equal((await client(app).get(`/api/public/${salon.slug}`)).body.paused, false);
+  // pedido estornado nunca reativa, nem confirmando de novo
+  const reconfirm = await c.post('/api/checkout/confirm', {
+    order_nsu: nsu2, transaction_nsu: 'txn-b', slug: `slug-${nsu2}`,
+  });
+  assert.equal(reconfirm.body.paid, false);
+  assert.equal(reconfirm.body.refunded, true);
+  assert.equal((await c.get('/api/subscription')).body.subscription.planId, 'basico');
+  // estorna a ativação: volta a aguardando pagamento e o link público pausa
   res = await client(app).post('/api/webhooks/infinitepay', { order_nsu: nsu1, event: 'chargeback' });
   assert.equal(res.body.refunded, true);
   sub = (await c.get('/api/subscription')).body.subscription;
   assert.equal(sub.status, 'pending');
+  assert.equal(sub.planId, 'basico');
   assert.equal(sub.planEndsAt, null);
-  // estorno duplicado é inofensivo
+  assert.equal((await client(app).get(`/api/public/${salon.slug}`)).body.paused, true);
+  // estorno duplicado é inofensivo e não muda o estado
   res = await client(app).post('/api/webhooks/infinitepay', { order_nsu: nsu1, event: 'refunded' });
   assert.equal(res.status, 200);
+  assert.equal((await c.get('/api/subscription')).body.subscription.status, 'pending');
 });
 
-test('expirado: modo leitura, link público pausado, dados preservados e renova', async () => {
+test('vencimento antigo não expira o Básico: dados, mutações e link público seguem ativos', async () => {
   const { app, store } = makeApp();
   const { c, salon, svc } = await setupSalon(app);
-  // força vencimento no passado
+  // simula o modelo antigo (R$ 100/30 dias): status expirado e vencimento no
+  // passado gravados no documento. Na semântica atual isso migra para Básico
+  // ativo sem expiração — nada pausa, nada entra em modo leitura.
   const row = store.state.salons.find((s) => s.id === salon.id);
+  row.subscription.status = 'expired';
   row.subscription.planEndsAt = new Date(NOW.getTime() - 86400000).toISOString();
   const sub = (await c.get('/api/subscription')).body.subscription;
-  assert.equal(sub.status, 'expired');
-  // consulta e exportação liberadas
+  assert.equal(sub.status, 'active');
+  assert.equal(sub.planId, 'basico');
+  assert.equal(sub.planEndsAt, null);
+  assert.equal(sub.daysLeft, null);
+  assert.equal(sub.maintenanceStatus, 'not_applicable');
+  // consulta, exportação e dashboard liberados (dados preservados)
   assert.equal((await c.get('/api/appointments?from=2026-12-21&to=2026-12-21')).status, 200);
   assert.equal((await c.get('/api/finance/export.csv')).status, 200);
   assert.equal((await c.get('/api/dashboard')).status, 200);
-  // mutação bloqueada
-  const blocked = await c.post('/api/services', { name: 'Novo', durationMin: 30, priceCents: 1000 });
-  assert.equal(blocked.status, 402);
-  assert.equal(blocked.body.error, 'subscription_expired');
-  // link público pausado e agendamento recusado
-  const pub = await client(app).get(`/api/public/${salon.slug}`);
-  assert.equal(pub.body.paused, true);
-  assert.equal(pub.body.services.length, 0);
-  const avail = await client(app).get(`/api/public/${salon.slug}/availability?serviceId=${svc.id}&date=2026-12-22`);
-  assert.equal(avail.status, 402);
-  // renovar reativa por 30 dias a partir de agora e devolve tudo
-  const co = await c.post('/api/checkout', {});
-  assert.equal(co.status, 201);
-  const nsu = co.body.order.order_nsu;
-  const confirm = await c.post('/api/checkout/confirm', {
-    order_nsu: nsu, transaction_nsu: 'txn-r', slug: `slug-${nsu}`,
-  });
-  assert.equal(confirm.body.subscription.status, 'active');
-  assert.equal(Date.parse(confirm.body.subscription.planEndsAt) - NOW.getTime(), 30 * 86400000);
+  // mutação continua liberada: não há modo leitura por vencimento no Básico
   assert.equal((await c.post('/api/services', { name: 'Novo', durationMin: 30, priceCents: 1000 })).status, 201);
-  assert.equal((await client(app).get(`/api/public/${salon.slug}`)).body.paused, false);
+  // link público no ar, com serviços e disponibilidade
+  const pub = await client(app).get(`/api/public/${salon.slug}`);
+  assert.equal(pub.body.paused, false);
+  assert.ok(pub.body.services.length >= 1);
+  const avail = await client(app).get(`/api/public/${salon.slug}/availability?serviceId=${svc.id}&date=2026-12-22`);
+  assert.equal(avail.status, 200);
+  // e não há o que renovar nem manutenção a pagar
+  const co = await c.post('/api/checkout', {});
+  assert.equal(co.status, 409);
+  assert.equal(co.body.error, 'already_active');
+  const maint = await c.post('/api/checkout', { type: 'maintenance' });
+  assert.equal(maint.status, 409);
+  assert.equal(maint.body.error, 'maintenance_not_applicable');
 });
 
 test('legado: salão anterior à versão paga continua ativo sem vencimento', async () => {
@@ -248,8 +347,12 @@ test('legado: salão anterior à versão paga continua ativo sem vencimento', as
   delete row.subscription; // como está a conta de teste já publicada
   const sub = (await c.get('/api/subscription')).body.subscription;
   assert.equal(sub.status, 'active');
+  assert.equal(sub.planId, 'basico');
   assert.equal(sub.legacy, true);
   assert.equal(sub.planEndsAt, null);
+  assert.equal(sub.maintenanceStatus, 'not_applicable');
+  // legado ativo também não é cobrado de novo pelo Básico
+  assert.equal((await c.post('/api/checkout', {})).body.error, 'already_active');
   assert.equal((await c.post('/api/services', { name: 'Extra', durationMin: 30, priceCents: 1000 })).status, 201);
   assert.equal((await client(app).get(`/api/public/${salon.slug}`)).body.paused, false);
 });
@@ -352,8 +455,12 @@ test('Postgres fake: pedido e ativação persistem no documento JSONB', async ()
   assert.equal(confirm.body.paid, true);
   assert.equal(doc.orders.length, 1);
   assert.equal(doc.orders[0].status, 'paid');
+  assert.equal(doc.orders[0].type, 'activation');
+  assert.equal(doc.orders[0].amountCents, 10000);
   assert.equal(doc.salons[0].subscription.status, 'active');
-  assert.ok(doc.salons[0].subscription.planEndsAt);
+  assert.equal(doc.salons[0].subscription.planId, 'basico');
+  assert.equal(doc.salons[0].subscription.planEndsAt, null);
+  assert.equal(doc.salons[0].subscription.maintenanceEndsAt, null);
   assert.equal(doc.salons[0].logoDataUrl, PNG_1PX);
 });
 

@@ -34,15 +34,260 @@ const METHODS = { pix: "Pix", cartao: "Cartão", dinheiro: "Dinheiro", outro: "O
 const KINDS = { pagamento: "Pagamento", sinal: "Sinal/entrada" };
 const MSG_TYPES = { confirmacao: "Confirmação", lembrete: "Lembrete", remarcacao: "Remarcação", aniversario: "Aniversário", retorno: "Retorno" };
 
-const PLAN_PRICE_LABEL = "R$ 100,00";
+/* ---------------- Planos (tolerante à evolução da API) ----------------
+   Valores de referência usados quando /api/plan ainda não responde ou
+   responde sem algum campo. Quando a API retorna plans[], ela manda. */
+const DEFAULT_PLANS = [
+  {
+    id: "basico", name: "Básico", rank: 1, tagline: "Para organizar a agenda e começar a vender online",
+    activationCents: 10000, maintenanceCents: 0,
+    activationLabel: "pagamento único", maintenanceLabel: "sem mensalidade de manutenção",
+    highlights: [
+      "Agenda online sem conflito de horários",
+      "Link público + cartão com QR Code",
+      "Catálogo completo de serviços e produtos",
+      "Clientes, equipe, comissões e financeiro",
+      "Mensagens de WhatsApp prontas, com prévia",
+    ],
+  },
+  {
+    id: "empresarial", name: "Empresarial", rank: 2, tagline: "Para salões que querem atender e vender 24 horas",
+    activationCents: 30000, maintenanceCents: 9900,
+    activationLabel: "ativação única", maintenanceLabel: "manutenção mensal",
+    highlights: [
+      "Tudo do plano Básico",
+      "Domínio próprio do salão",
+      "Agente de atendimento 24h no link público",
+      "Painel de conversas e perguntas sem resposta",
+      "Primeiros 30 dias de manutenção incluídos na ativação",
+    ],
+  },
+  {
+    id: "enterprise", name: "Enterprise", rank: 3, tagline: "Presença completa: domínio, site e Google",
+    activationCents: 60000, maintenanceCents: 19700,
+    activationLabel: "ativação única", maintenanceLabel: "manutenção mensal",
+    highlights: [
+      "Tudo do plano Empresarial",
+      "Site oficial do salão",
+      "SEO local para aparecer no Google",
+      "Implantação de domínio, site e SEO acompanhada no painel",
+      "Primeiros 30 dias de manutenção incluídos na ativação",
+    ],
+  },
+];
+const PLAN_ORDER = { basico: 1, empresarial: 2, enterprise: 3 };
+const FEATURE_CATALOG = [
+  { key: "agenda", label: "Agenda online e link público", desc: "Clientes agendam sozinhas, sem conflito de horário.", minRank: 1, aliases: ["agenda_online", "link_publico", "booking"] },
+  { key: "catalogo", label: "Catálogo de serviços e produtos", desc: "Vitrine completa no painel e na página pública.", minRank: 1, aliases: ["catalogo_completo", "catalogocompleto", "servicos", "produtos", "products"] },
+  { key: "financeiro", label: "Financeiro e comissões", desc: "Recebimentos, a receber, descontos, gorjetas e comissão.", minRank: 1, aliases: ["finance", "comissoes"] },
+  { key: "whatsapp", label: "Automação de WhatsApp com prévia", desc: "Templates, fluxos e lembretes prontos — você confere e envia.", minRank: 1, aliases: ["whatsapp_automation", "automacaowhatsapp", "automacao_whatsapp", "mensagens", "lembretes"] },
+  { key: "agente_24h", label: "Agente de atendimento 24h", desc: "Responde dúvidas no link público a qualquer hora.", minRank: 2, aliases: ["agente", "agent", "agente24h", "chat_agente", "atendimento_24h", "ai_agent"] },
+  { key: "conversas", label: "Painel de conversas", desc: "Veja o que perguntaram e o que ficou sem resposta.", minRank: 2, aliases: ["agent_conversations", "conversations", "painel_conversas"] },
+  { key: "dominio", label: "Domínio próprio", desc: "Seu endereço profissional na internet.", minRank: 2, aliases: ["dominio_proprio", "domain", "custom_domain"] },
+  { key: "site", label: "Site oficial do salão", desc: "Página profissional conectada à sua agenda.", minRank: 3, aliases: ["site_salao", "siteoficial", "site_oficial", "website", "pagina"] },
+  { key: "seo", label: "SEO local no Google", desc: "Estrutura para ser encontrado por quem procura salão perto.", minRank: 3, aliases: ["seo_local", "google"] },
+  { key: "implantacao", label: "Implantação acompanhada", desc: "Acompanhamento de domínio, site e SEO no painel.", minRank: 2, aliases: ["deployment", "onboarding", "setup"] },
+];
+const centsOf = (...vals) => {
+  for (const v of vals) {
+    if (v == null || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+};
+function normalizePlan(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw.id || raw.planId || raw.slug || raw.key || "").toLowerCase();
+  const base = DEFAULT_PLANS.find((p) => p.id === id);
+  if (!base && !id) return null;
+  const activationCents = centsOf(raw.activationCents, raw.setupCents, raw.activationPriceCents, raw.priceCents, raw.amountCents,
+    raw.activation && raw.activation.cents, base && base.activationCents);
+  const maintenanceCents = centsOf(raw.maintenanceCents, raw.monthlyCents, raw.maintenanceMonthlyCents, raw.recurringCents,
+    raw.maintenance && raw.maintenance.cents, base && base.maintenanceCents, 0);
+  const highlights = Array.isArray(raw.highlights) && raw.highlights.length ? raw.highlights
+    : Array.isArray(raw.featureList) && raw.featureList.length ? raw.featureList
+    : Array.isArray(raw.includes) && raw.includes.length ? raw.includes
+    : Array.isArray(raw.features) && raw.features.every((f) => typeof f === "string") && raw.features.length > 3 ? raw.features
+    : (base ? base.highlights : []);
+  return Object.assign({}, base || {}, {
+    id: id || (base && base.id),
+    name: raw.name || raw.label || raw.title || (base && base.name) || id,
+    tagline: raw.tagline || raw.description || raw.desc || (base && base.tagline) || "",
+    rank: centsOf(raw.rank, raw.level, PLAN_ORDER[id], base && base.rank, 99),
+    activationCents: activationCents == null ? 0 : activationCents,
+    maintenanceCents: maintenanceCents == null ? 0 : maintenanceCents,
+    activationLabel: (raw.activationLabel && !/^R\$/.test(raw.activationLabel) ? raw.activationLabel : null) || (base && base.activationLabel) || "ativação",
+    maintenanceLabel: (raw.maintenanceLabel && !/^R\$/.test(raw.maintenanceLabel) ? raw.maintenanceLabel : null) || (base && base.maintenanceLabel) || "manutenção mensal",
+    highlights,
+    features: raw.features,
+  });
+}
+function normalizePlans(data) {
+  let list = [];
+  if (data) {
+    if (Array.isArray(data.plans)) list = data.plans;
+    else if (Array.isArray(data)) list = data;
+    else if (data.plan && typeof data.plan === "object") list = [data.plan];
+    else if (data.id || data.planId) list = [data];
+  }
+  const byId = {};
+  DEFAULT_PLANS.forEach((p) => { byId[p.id] = Object.assign({}, p); });
+  list.map(normalizePlan).filter(Boolean).forEach((p) => { byId[p.id] = p; });
+  return Object.values(byId).sort((a, b) => a.rank - b.rank);
+}
 const state = {
   user: null, salon: null, subscription: null, tab: "inicio",
-  services: [], professionals: [], clients: [],
+  services: [], products: [], professionals: [], clients: [],
+  plans: DEFAULT_PLANS.map((p) => Object.assign({}, p)), plansLoaded: false,
+  menuOpen: false, catalogView: "servicos", catalogSearch: "",
   agenda: { view: "dia", date: todayISO(), professionalId: "" },
   finance: { from: isoOf(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: todayISO() },
   clientSearch: "",
   pub: null,
 };
+const planById = (id) => state.plans.find((p) => p.id === String(id || "").toLowerCase()) || null;
+const currentSubscription = () => state.subscription || (state.salon && state.salon.subscription) || null;
+function subscriptionPlanId(sub) {
+  sub = sub || currentSubscription();
+  if (!sub) return "";
+  const raw = sub.planId || sub.plan_id || (sub.plan && (sub.plan.id || sub.plan.planId || sub.plan)) || sub.tier || "";
+  const id = String(raw || "").toLowerCase();
+  if (PLAN_ORDER[id]) return id;
+  if (sub.legacy) return "basico";
+  return id;
+}
+const currentPlan = () => planById(subscriptionPlanId()) || null;
+const currentPlanRank = () => { const p = currentPlan(); return p ? p.rank : 0; };
+function featuresFrom(source) {
+  if (!source) return null;
+  const f = source.features != null ? source.features : source;
+  if (Array.isArray(f)) {
+    const out = {};
+    f.forEach((item) => {
+      if (typeof item === "string") out[item.toLowerCase()] = true;
+      else if (item && typeof item === "object") {
+        const k = String(item.key || item.id || item.name || "").toLowerCase();
+        if (k) out[k] = item.enabled !== false && item.included !== false && item.active !== false;
+      }
+    });
+    return Object.keys(out).length ? out : null;
+  }
+  if (f && typeof f === "object") {
+    const out = {};
+    Object.keys(f).forEach((k) => { out[k.toLowerCase()] = !!f[k]; });
+    return Object.keys(out).length ? out : null;
+  }
+  return null;
+}
+/* Recurso liberado? subscription.features manda; sem ele, vale o plano.
+   Sem plano conhecido (conta antiga), não bloqueia o básico. */
+function featureEnabled(key, sub) {
+  const feat = FEATURE_CATALOG.find((f) => f.key === key);
+  const fromSub = featuresFrom(sub || currentSubscription());
+  if (fromSub) {
+    const keys = [key].concat(feat ? feat.aliases : []);
+    for (const k of keys) if (k in fromSub) return !!fromSub[k];
+  }
+  const plan = sub ? planById(subscriptionPlanId(sub)) : currentPlan();
+  if (!plan) return !feat || feat.minRank <= 1;
+  const fromPlan = featuresFrom(plan);
+  if (fromPlan) {
+    const keys = [key].concat(feat ? feat.aliases : []);
+    for (const k of keys) if (k in fromPlan) return !!fromPlan[k];
+  }
+  return !feat || plan.rank >= feat.minRank;
+}
+const planPriceLine = (plan) => !plan ? "" :
+  money(plan.activationCents) + (plan.maintenanceCents > 0 ? " de ativação + " + money(plan.maintenanceCents) + "/mês de manutenção" : " em pagamento único, sem mensalidade");
+const planShortPrice = (plan) => !plan ? "" :
+  money(plan.activationCents) + (plan.maintenanceCents > 0 ? " + " + money(plan.maintenanceCents) + "/mês" : " único");
+async function loadPlans() {
+  try {
+    const data = await api("/api/plan", { noAuthRedirect: true });
+    state.plans = normalizePlans(data);
+    if (data && data.subscription) state.subscription = data.subscription;
+    if (data && data.deployment) state.deployment = data.deployment;
+  } catch (e) { /* mantém os valores de referência */ }
+  state.plansLoaded = true;
+  return state.plans;
+}
+function maintenanceEndsAt(sub) {
+  sub = sub || currentSubscription() || {};
+  return sub.maintenanceEndsAt || sub.maintenance_ends_at || sub.planEndsAt || sub.endsAt ||
+    sub.currentPeriodEnd || sub.nextDueAt || sub.dueAt || null;
+}
+function daysUntil(iso) {
+  if (!iso) return null;
+  const end = new Date(String(iso).slice(0, 10) + "T12:00:00");
+  if (isNaN(end)) return null;
+  const today = new Date(todayISO() + "T12:00:00");
+  return Math.round((end - today) / 86400000);
+}
+const SUB_STATUS = {
+  active: { label: "Ativo", cls: "ok" }, ativo: { label: "Ativo", cls: "ok" },
+  pending: { label: "Aguardando pagamento", cls: "warn" }, pendente: { label: "Aguardando pagamento", cls: "warn" },
+  expired: { label: "Vencido", cls: "bad" }, vencido: { label: "Vencido", cls: "bad" },
+  maintenance_due: { label: "Manutenção a vencer", cls: "warn" },
+  past_due: { label: "Manutenção atrasada", cls: "bad" }, overdue: { label: "Manutenção atrasada", cls: "bad" },
+  canceled: { label: "Cancelado", cls: "bad" }, cancelled: { label: "Cancelado", cls: "bad" },
+  trial: { label: "Período de teste", cls: "info" },
+};
+const subStatus = (sub) => {
+  sub = sub || currentSubscription() || {};
+  const raw = String(sub.status || "").toLowerCase();
+  if (sub.legacy && (!raw || raw === "active")) return { label: "Ativo (conta antiga)", cls: "ok" };
+  return SUB_STATUS[raw] || { label: raw ? "Em atualização" : "Não ativado", cls: raw ? "info" : "warn" };
+};
+function deploymentOf(data) {
+  const sub = currentSubscription() || {};
+  const salon = state.salon || {};
+  const src = (data && (data.deployment || data.implantacao || data.implementation)) || state.deployment ||
+    sub.deployment || sub.implantacao || sub.implementation ||
+    salon.deployment || salon.implantacao || salon.implementation || {};
+  const pick = (...vals) => { for (const v of vals) if (v != null && v !== "") return v; return null; };
+  return {
+    domain: pick(src.domain, src.dominio, salon.domain, salon.customDomain, sub.domain),
+    site: pick(src.site, src.website, salon.site, salon.siteUrl, sub.site),
+    seo: pick(src.seo, salon.seo, sub.seo),
+    raw: src,
+  };
+}
+function deploymentItem(value, featureKey) {
+  const included = featureEnabled(featureKey);
+  if (!included && value == null) return { label: "Não incluído no seu plano", cls: "", detail: "" };
+  if (value == null) return { label: "Não iniciado", cls: "warn", detail: "Entra na fila de implantação após a ativação do plano." };
+  if (typeof value === "string") {
+    const v = value.toLowerCase();
+    if (["active", "ativo", "done", "concluido", "concluído", "online", "published", "publicado"].includes(v))
+      return { label: "Ativo", cls: "ok", detail: "" };
+    if (["pending", "pendente", "in_progress", "em_implantacao", "implantando", "processing"].includes(v))
+      return { label: "Em implantação", cls: "info", detail: "" };
+    if (v.startsWith("http") || v.includes(".")) return { label: "Ativo", cls: "ok", detail: value, url: value.startsWith("http") ? value : "https://" + value };
+    return { label: "Em atualização", cls: "info", detail: "" };
+  }
+  if (typeof value === "object") {
+    const st = String(value.status || value.state || "").toLowerCase();
+    const url = value.url || value.href || value.domain || value.desiredDomain || value.host || "";
+    const detail = value.detail || value.message || value.note || value.notes || (url && st !== "not_included" ? url : "");
+    if (value.included === false || st === "not_included")
+      return { label: value.statusLabel || "Não incluído no seu plano", cls: "", detail: "" };
+    if (value.statusLabel) {
+      const cls = ["active", "completed"].includes(st) ? "ok"
+        : ["paused_maintenance_expired", "paused", "error", "failed"].includes(st) ? "bad"
+        : ["in_progress", "awaiting_client"].includes(st) ? "info" : "warn";
+      return { label: value.statusLabel, cls, detail, url: url ? (String(url).startsWith("http") ? url : "https://" + url) : "" };
+    }
+    if (["active", "ativo", "done", "concluido", "concluído", "online", "published", "publicado", "verified"].includes(st))
+      return { label: "Ativo", cls: "ok", detail: detail || url, url: url ? (String(url).startsWith("http") ? url : "https://" + url) : "" };
+    if (["pending", "pendente", "in_progress", "em_implantacao", "implantando", "processing", "queued"].includes(st))
+      return { label: "Em implantação", cls: "info", detail };
+    if (["error", "failed", "erro"].includes(st)) return { label: "Precisa de atenção", cls: "bad", detail };
+    if (value.enabled === false || value.included === false) return { label: "Não incluído no seu plano", cls: "", detail };
+    return { label: st ? "Em atualização" : "Não iniciado", cls: "warn", detail };
+  }
+  return { label: "Em atualização", cls: "info", detail: "" };
+}
 const role = () => String((state.user && state.user.role) || "owner").toLowerCase();
 const isOwner = () => ["owner", "admin", "dono", "proprietario", "proprietário", "gerente"].includes(role());
 const canFinance = () => isOwner();
@@ -54,9 +299,14 @@ const canSettings = () => isOwner();
 const ERROR_MESSAGES = {
   email_taken: "Este e-mail já tem um salão cadastrado. Entre com sua conta ou use outro e-mail para criar um novo salão.",
   slug_taken: "Este endereço do link já está sendo usado por outro salão. Escolha outro endereço para o seu link.",
-  payment_required: "Sua agenda ainda não está ativa. Ative por R$ 100,00 (30 dias) para liberar agenda, clientes e link público.",
+  payment_required: "Sua agenda ainda não está ativa. Ative um plano (a partir de R$ 100,00) para liberar agenda, catálogo e link público.",
   subscription_inactive: "A agenda deste salão está pausada no momento. Peça para a dona ativar ou renovar para voltar a agendar.",
-  subscription_expired: "Sua agenda venceu e está em modo leitura. Renove por R$ 100,00 (30 dias) para voltar a agendar.",
+  subscription_expired: "Seu plano ou manutenção venceu. Renove na tela de Planos para reativar os serviços.",
+  maintenance_due: "A manutenção do seu plano está a vencer. Renove na tela de Planos para não pausar agente, site e SEO.",
+  plan_required: "Este recurso faz parte de um plano superior. Veja a comparação na tela de Planos.",
+  feature_not_included: "Este recurso não está incluído no seu plano atual. Faça upgrade na tela de Planos para liberar.",
+  agent_unavailable: "O atendimento automático está indisponível agora. Fale com o salão pelo WhatsApp.",
+  invalid_plan: "Plano não reconhecido. Escolha Básico, Empresarial ou Enterprise e tente de novo.",
   invalid_credentials: "E-mail ou senha incorretos. Confira e tente de novo.",
   unauthorized: "Sua sessão expirou. Entre novamente para continuar.",
   forbidden: "Você não tem permissão para fazer isso nesta conta.",
@@ -195,7 +445,7 @@ async function boot() {
     else renderApp();
   } catch (e) {
     if (location.pathname.startsWith("/entrar")) renderAuth("login");
-    else renderSales();
+    else renderSales(new URLSearchParams(location.search).get("plano") || undefined);
   }
 }
 
@@ -247,81 +497,180 @@ function wireLogoInput(inputId, previewId, store) {
 }
 
 /* ---------------- Página de vendas + ativação paga ---------------- */
-const salesDraft = { logoDataUrl: "" };
-function renderSales() {
-  document.title = "Salão Agenda — agenda online para seu salão por R$ 100/30 dias";
+const salesDraft = { logoDataUrl: "", planId: "basico" };
+function planCardHtml(plan, opts) {
+  opts = opts || {};
+  const selected = salesDraft.planId === plan.id;
+  const featured = plan.id === "empresarial";
+  return '<article class="plan-option' + (featured ? " featured" : "") + (selected ? " selected" : "") + '" data-plan-card="' + plan.id + '">' +
+    (featured ? '<span class="plan-flag">Mais escolhido</span>' : "") +
+    '<p class="plan-kicker">Plano</p><h3>' + esc(plan.name) + "</h3>" +
+    '<p class="plan-tagline">' + esc(plan.tagline) + "</p>" +
+    '<div class="plan-amount"><strong>' + money(plan.activationCents) + "</strong><span>" + esc(plan.activationLabel) + "</span></div>" +
+    (plan.maintenanceCents > 0
+      ? '<p class="plan-maintenance">+ <strong>' + money(plan.maintenanceCents) + "/mês</strong> de manutenção</p>"
+      : '<p class="plan-maintenance"><strong>Sem mensalidade</strong> de manutenção</p>') +
+    '<ul class="plan-features">' + plan.highlights.map((h) => "<li>" + esc(h) + "</li>").join("") + "</ul>" +
+    '<button type="button" class="btn ' + (featured ? "btn-rose" : "btn-primary") + ' btn-block" data-action="plan-select" data-plan="' + plan.id + '" aria-pressed="' + selected + '">' +
+    (opts.buttonLabel || ("Ativar " + plan.name)) + "</button>" +
+    '<p class="small muted plan-note">' + esc(planPriceLine(plan)) + ". Pagamento via checkout seguro da InfinitePay.</p></article>";
+}
+function planComparisonHtml() {
+  const rows = FEATURE_CATALOG.map((f) =>
+    "<tr><th scope=\"row\">" + esc(f.label) + "</th>" + state.plans.map((p) => {
+      const has = p.rank >= f.minRank;
+      return '<td class="' + (has ? "has" : "has-not") + '"><span aria-hidden="true">' + (has ? "✓" : "—") + '</span><span class="sr-only">' + (has ? "Incluído" : "Não incluído") + "</span></td>";
+    }).join("") + "</tr>").join("");
+  return '<div class="table-wrap comparison-wrap"><table class="comparison"><caption class="sr-only">Comparação de recursos entre os planos Básico, Empresarial e Enterprise</caption>' +
+    "<thead><tr><th scope=\"col\">Recurso</th>" + state.plans.map((p) =>
+      '<th scope="col">' + esc(p.name) + "<br><span>" + esc(planShortPrice(p)) + "</span></th>").join("") + "</tr></thead><tbody>" +
+    rows +
+    '<tr><th scope="row">Ativação</th>' + state.plans.map((p) => "<td>" + money(p.activationCents) + "</td>").join("") + "</tr>" +
+    '<tr><th scope="row">Manutenção</th>' + state.plans.map((p) => "<td>" + (p.maintenanceCents > 0 ? money(p.maintenanceCents) + "/mês" : "Sem mensalidade") + "</td>").join("") + "</tr>" +
+    "</tbody></table></div>";
+}
+function selectedPlanSummaryHtml() {
+  const plan = planById(salesDraft.planId) || state.plans[0];
+  return '<div class="selected-plan" id="selected-plan-summary" role="status">' +
+    "<div><span>Plano escolhido</span><strong>" + esc(plan.name) + "</strong></div>" +
+    "<div class=\"right\"><strong>" + esc(planShortPrice(plan)) + "</strong><span>" +
+    (plan.maintenanceCents > 0 ? "ativação + manutenção mensal" : "pagamento único, sem mensalidade") + "</span></div></div>";
+}
+function refreshSalesPlans() {
+  const grid = $("#plans-grid");
+  if (grid) grid.innerHTML = state.plans.map((p) => planCardHtml(p)).join("");
+  const cmp = $("#plans-comparison");
+  if (cmp) cmp.innerHTML = planComparisonHtml();
+  const summary = $("#selected-plan-summary");
+  if (summary) summary.outerHTML = selectedPlanSummaryHtml();
+  const hidden = $("#reg-plan");
+  if (hidden) hidden.value = salesDraft.planId;
+  const submit = $("#sales-submit");
+  const plan = planById(salesDraft.planId);
+  if (submit && plan) submit.textContent = "Ativar " + plan.name + " — " + planShortPrice(plan);
+  $$("[data-plan-radio]").forEach((el) => {
+    const on = el.dataset.planRadio === salesDraft.planId;
+    el.setAttribute("aria-pressed", String(on));
+    el.classList.toggle("selected", on);
+  });
+}
+function selectSalesPlan(planId, scroll) {
+  if (!planById(planId)) return;
+  salesDraft.planId = planId;
+  refreshSalesPlans();
+  if (scroll) {
+    const target = $("#ativar");
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    const first = $("#reg-salon");
+    if (first) setTimeout(() => first.focus({ preventScroll: true }), 450);
+  }
+}
+function renderSales(selectedPlanId) {
+  if (selectedPlanId && planById(selectedPlanId)) salesDraft.planId = selectedPlanId;
+  document.title = "Salão Agenda — software de agendamento para salões de beleza";
   const benefit = (icon, title, text) =>
     '<article class="benefit"><span class="benefit-ic" aria-hidden="true">' + icon + "</span><h3>" + esc(title) + "</h3><p>" + esc(text) + "</p></article>";
   appEl().innerHTML =
     '<main class="sales" id="conteudo">' +
-    '<header class="sales-top"><div class="brand-inline"><div class="logo-mark sm" aria-hidden="true">S</div><b>Salão Agenda</b></div>' +
-    '<button class="btn btn-sm" data-action="goto-login">Já tenho conta</button></header>' +
-    '<section class="sales-hero"><p class="eyebrow">Para salões de beleza</p>' +
-    "<h1>Sua agenda cheia, sem depender do caderno nem do WhatsApp lotado.</h1>" +
-    '<p class="sales-sub">Suas clientes agendam sozinhas pelo seu link, você controla equipe, serviços, comissões e financeiro num só lugar — direto do celular.</p>' +
-    '<div class="sales-price"><strong>' + PLAN_PRICE_LABEL + '</strong><span>por 30 dias de agenda ativa</span></div>' +
-    '<a class="btn btn-rose btn-lg" href="#ativar">Ativar agenda — ' + PLAN_PRICE_LABEL + "</a>" +
-    '<p class="small muted">Pagamento pelo checkout seguro da InfinitePay (Pix ou cartão). Sem renovação automática: você renova quando quiser e os dias somam ao vencimento.</p></section>' +
-    '<section class="benefits">' +
-    benefit("▦", "Agenda sem conflito", "Horários por profissional, intervalos, folgas e bloqueios. O sistema não deixa marcar duas clientes no mesmo horário.") +
-    benefit("✿", "Link público do seu salão", "Compartilhe no Instagram e no WhatsApp em formato de cartão com QR Code. A cliente escolhe serviço, profissional e horário livre.") +
-    benefit("♡", "Clientes e retorno", "Histórico, preferências, aniversários e quem está há tempos sem voltar, com mensagem pronta para WhatsApp.") +
-    benefit("R$", "Financeiro e comissões", "Pix, dinheiro ou cartão, sinal, desconto, gorjeta, contas a receber, fechamento do dia e comissão de cada profissional.") +
-    benefit("✉", "Lembretes prontos", "Confirmação, lembrete e remarcação com prévia editável. Você confere e envia — nada é automático sem você ver.") +
-    benefit("⚙", "Equipe com perfis", "Dono, gerente, recepção e profissional, cada um vendo só o que precisa. Profissional vê só a própria agenda e comissão.") +
-    "</section>" +
-    '<section class="sales-how card"><h2>Como funciona</h2><ol class="how-list">' +
-    "<li><strong>Cadastre seu salão</strong> com nome, dados e foto da logo.</li>" +
-    "<li><strong>Ative por " + PLAN_PRICE_LABEL + "</strong> no checkout da InfinitePay. Confirmou o pagamento, a agenda libera na hora por 30 dias.</li>" +
-    "<li><strong>Compartilhe seu cartão</strong> com QR Code e comece a receber agendamentos pelo link.</li></ol>" +
-    '<div class="alert info">Preço claro: <strong>' + PLAN_PRICE_LABEL + " a cada 30 dias</strong> de agenda ativa. Venceu e não renovou? Seus dados ficam guardados em modo leitura e o link público pausa até você renovar.</div></section>" +
-    '<section class="sales-form card" id="ativar"><h2>Ativar agenda — ' + PLAN_PRICE_LABEL + "</h2>" +
-    '<p class="muted">Preencha os dados do salão. Ao enviar, você vai para o pagamento seguro e volta com a agenda ativa.</p>' +
-    '<form id="form-sales-register">' +
+    '<header class="sales-top"><div class="brand-inline"><div class="logo-mark sm" aria-hidden="true">S</div><span><b>Salão Agenda</b><small>Software para salões de beleza</small></span></div>' +
+    '<nav class="sales-nav" aria-label="Página de vendas"><a href="#planos">Planos</a><a href="#recursos">Recursos</a><a href="#como-funciona">Como funciona</a>' +
+    '<button class="btn btn-sm" data-action="goto-login">Já tenho conta</button></nav></header>' +
+    '<section class="sales-hero"><div class="sales-hero-copy"><p class="eyebrow">Agenda, catálogo e atendimento em um só lugar</p>' +
+    "<h1>Seu salão agendando sozinho, com aparência profissional.</h1>" +
+    '<p class="sales-sub">Suas clientes escolhem serviço, profissional e horário pelo seu link. Você controla agenda, catálogo, equipe, comissões e financeiro — do celular, sem caderno e sem conversa perdida.</p>' +
+    '<div class="row sales-cta"><a class="btn btn-rose btn-lg" href="#planos">Ver planos e preços</a>' +
+    '<a class="btn btn-light btn-lg" href="#ativar">Ativar meu salão</a></div>' +
+    '<ul class="trust-list"><li>Preço claro, sem taxa escondida</li><li>Pagamento seguro via InfinitePay</li><li>Sem renovação automática da ativação</li></ul></div>' +
+    '<div class="sales-preview" aria-hidden="true"><div class="preview-head"><span class="logo-mark sm">S</span><span><strong>Studio Bella</strong><small>Agende seu horário</small></span><span class="badge ok">Online</span></div>' +
+    '<div class="preview-row"><span>09:00</span><strong>Corte + escova</strong><small>Marina</small></div>' +
+    '<div class="preview-row"><span>10:30</span><strong>Coloração</strong><small>Equipe</small></div>' +
+    '<div class="preview-row accent"><span>24h</span><strong>Agente respondendo dúvidas</strong><small>Planos superiores</small></div>' +
+    '<div class="preview-foot"><span>Catálogo de serviços e produtos</span><strong>Link + QR Code</strong></div></div></section>' +
+    '<section id="planos" class="sales-section"><div class="section-head"><p class="eyebrow dark">Planos</p><h2>Escolha como seu salão quer crescer</h2>' +
+    '<p>Ativação e manutenção separadas, sem letra miúda. O Básico é pagamento único. Empresarial e Enterprise têm manutenção mensal pelos serviços contínuos (domínio e agente 24h; no Enterprise, também site oficial e SEO).</p></div>' +
+    '<div class="plans-grid" id="plans-grid">' + state.plans.map((p) => planCardHtml(p)).join("") + "</div>" +
+    '<div id="plans-comparison">' + planComparisonHtml() + "</div>" +
+    '<p class="small muted center">Os primeiros 30 dias de manutenção estão incluídos na ativação. Se ela vencer depois, só os extras pausam (agente, domínio, site e SEO) — agenda, catálogo e WhatsApp continuam, sem apagar nada.</p></section>' +
+    '<section id="recursos" class="sales-section"><div class="section-head"><p class="eyebrow dark">Recursos</p><h2>Feito para a rotina real do salão</h2></div>' +
+    '<div class="benefits">' +
+    benefit("▦", "Agenda sem conflito", "Horários por profissional, intervalos, folgas e bloqueios. Ninguém marca duas clientes no mesmo horário.") +
+    benefit("✿", "Link público + cartão QR", "Compartilhe no Instagram, no WhatsApp e na recepção. A cliente agenda em menos de um minuto.") +
+    benefit("✂", "Catálogo completo", "Serviços e produtos com preço, categoria e descrição, no painel e na página pública do salão.") +
+    benefit("R$", "Financeiro e comissões", "Pix, dinheiro ou cartão, sinal, desconto, gorjeta, contas a receber e comissão de cada profissional.") +
+    benefit("✉", "WhatsApp organizado", "Templates, fluxos e lembretes com prévia editável. Você confere e envia — nada sai sem você ver.") +
+    benefit("◐", "Agente 24h + domínio (superiores)", "Nos planos Empresarial e Enterprise, domínio próprio e um agente que responde dúvidas no link público e registra as conversas. Site oficial e SEO entram no Enterprise.") +
+    "</div></section>" +
+    '<section id="como-funciona" class="sales-how card"><h2>Como funciona</h2><ol class="how-list">' +
+    "<li><strong>Escolha o plano</strong> e cadastre seu salão com nome, dados e foto da logo.</li>" +
+    "<li><strong>Pague a ativação</strong> no checkout seguro da InfinitePay (Pix ou cartão). Confirmou, o painel libera.</li>" +
+    "<li><strong>Compartilhe seu cartão</strong> com QR Code e comece a receber agendamentos e pedidos pelo catálogo.</li>" +
+    "<li><strong>Planos superiores:</strong> acompanhe a implantação de domínio (Empresarial) e de site oficial e SEO (Enterprise) na tela de Planos.</li></ol>" +
+    '<div class="alert info"><strong>Sem pegadinha:</strong> Básico R$ 100,00 uma única vez. Empresarial R$ 300,00 de ativação + R$ 99,00/mês. Enterprise R$ 600,00 de ativação + R$ 197,00/mês.</div></section>' +
+    '<section class="sales-form card" id="ativar"><div class="section-head left"><p class="eyebrow dark">Cadastro</p><h2>Ativar meu salão</h2>' +
+    '<p class="muted">Preencha os dados. Ao enviar, você vai para o pagamento seguro do plano escolhido e volta com o painel liberado.</p></div>' +
+    '<form id="form-sales-register"><input type="hidden" name="planId" id="reg-plan" value="' + esc(salesDraft.planId) + '">' +
+    '<fieldset class="plan-picker"><legend>Plano escolhido</legend><div class="plan-picker-grid">' +
+    state.plans.map((p) => '<button type="button" class="plan-radio' + (salesDraft.planId === p.id ? " selected" : "") + '" data-action="plan-pick" data-plan="' + p.id + '" data-plan-radio="' + p.id + '" aria-pressed="' + (salesDraft.planId === p.id) + '">' +
+      "<strong>" + esc(p.name) + "</strong><span>" + esc(planShortPrice(p)) + "</span></button>").join("") +
+    "</div>" + selectedPlanSummaryHtml() + "</fieldset>" +
     '<div class="logo-upload"><div id="sales-logo-preview"><div class="logo-mark" aria-hidden="true">S</div></div>' +
     '<div>' + field("Foto da logo do salão", '<input class="input" type="file" id="sales-logo" accept="image/png,image/jpeg,image/webp">', "PNG, JPG ou WebP. A gente redimensiona para você.") + "</div></div>" +
-    field("Nome do salão", input("salonName", 'required maxlength="80" placeholder="Ex.: Studio Bella" id="reg-salon"')) +
+    field("Nome do salão", input("salonName", 'required maxlength="80" placeholder="Ex.: Studio Bella" id="reg-salon" autocomplete="organization"')) +
     field("Endereço do seu link", input("slug", 'maxlength="50" placeholder="studio-bella" id="reg-slug" autocomplete="off"'), "Suas clientes agendarão em /agendar/seu-link.") +
     '<div class="grid2">' + field("Seu nome (responsável)", input("name", 'required maxlength="80" autocomplete="name"')) +
-    field("WhatsApp do salão", input("whatsapp", 'type="tel" inputmode="tel" required placeholder="(92) 99999-9999"')) + "</div>" +
-    field("Endereço", input("address", 'maxlength="160" placeholder="Rua, número, bairro, cidade"')) +
+    field("WhatsApp do salão", input("whatsapp", 'type="tel" inputmode="tel" required placeholder="(92) 99999-9999" autocomplete="tel"')) + "</div>" +
+    field("Endereço", input("address", 'maxlength="160" placeholder="Rua, número, bairro, cidade" autocomplete="street-address"')) +
     '<div class="grid2">' + field("Instagram", input("instagram", 'maxlength="60" placeholder="@seusalao"')) +
     field("E-mail de acesso", input("email", 'type="email" required autocomplete="email" placeholder="voce@exemplo.com"')) + "</div>" +
     field("Crie uma senha", input("password", 'type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo de 8 caracteres"')) +
-    '<button class="btn btn-rose btn-block btn-lg" type="submit">Ativar agenda — ' + PLAN_PRICE_LABEL + "</button>" +
-    '<p class="small muted" style="text-align:center">Ao ativar, você paga ' + PLAN_PRICE_LABEL + " por 30 dias via InfinitePay. Sem renovação automática.</p>" +
+    '<button class="btn btn-rose btn-block btn-lg" type="submit" id="sales-submit">Ativar ' + esc((planById(salesDraft.planId) || {}).name || "Básico") + " — " + esc(planShortPrice(planById(salesDraft.planId))) + "</button>" +
+    '<p class="small muted center">Pagamento via InfinitePay (Pix ou cartão). A ativação não renova sozinha; nos planos superiores, a manutenção mensal é cobrada à parte e avisada no painel.</p>' +
     "</form></section>" +
-    '<footer class="sales-foot">Salão Agenda · feito para salões de beleza · <button type="button" class="linkbtn" data-action="goto-login">Entrar na minha conta</button></footer>' +
+    '<footer class="sales-foot"><strong>Salão Agenda</strong> · software de agendamento para salões de beleza · <button type="button" class="linkbtn" data-action="goto-login">Entrar na minha conta</button></footer>' +
     "</main>";
   const salonInput = $("#reg-salon"), slugInput = $("#reg-slug");
   if (salonInput && slugInput) salonInput.addEventListener("input", () => { if (!slugInput.dataset.touched) slugInput.value = slugify(salonInput.value); });
   if (slugInput) slugInput.addEventListener("input", () => { slugInput.dataset.touched = "1"; slugInput.value = slugify(slugInput.value); });
   wireLogoInput("sales-logo", "sales-logo-preview", salesDraft);
+  if (!state.plansLoaded) loadPlans().then(() => { if ($("#plans-grid")) refreshSalesPlans(); });
 }
 
-async function startCheckout(btn) {
+async function startCheckout(btn, planId, type) {
+  const chosen = planId || subscriptionPlanId() || salesDraft.planId || "basico";
+  const plan = planById(chosen);
+  const original = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "Abrindo pagamento seguro…"; }
   try {
-    const data = await api("/api/checkout", { method: "POST", body: {} });
+    const body = { planId: chosen };
+    if (type) body.type = type;
+    const data = await api("/api/checkout", { method: "POST", body });
     if (!data.checkoutUrl) throw new Error("O checkout não abriu. Tente de novo em instantes.");
     location.href = data.checkoutUrl;
   } catch (e) {
     errToast(e);
-    if (btn) { btn.disabled = false; btn.textContent = "Ativar agenda — " + PLAN_PRICE_LABEL; }
+    if (btn) { btn.disabled = false; btn.textContent = original || ("Ativar " + (plan ? plan.name : "agenda")); }
   }
 }
 
 function renderPending(extra) {
   const s = state.salon || {};
-  document.title = "Ative sua agenda — Salão Agenda";
+  const sub = currentSubscription() || {};
+  const plan = planById(subscriptionPlanId(sub) || salesDraft.planId) || state.plans[0];
+  salesDraft.planId = plan.id;
+  document.title = "Ative seu plano — Salão Agenda";
   appEl().innerHTML =
     '<main class="auth-wrap" id="conteudo"><section class="auth-card wide">' +
     '<div class="auth-head">' + logoHtml(s) + "<h1 style=\"font-size:30px\">Falta só ativar, " + esc((state.user && state.user.name || "").split(" ")[0]) + "!</h1>" +
-    "<p>O salão <strong>" + esc(s.name || "") + "</strong> já está cadastrado. Ative por <strong>" + PLAN_PRICE_LABEL +
-    "</strong> para liberar 30 dias de agenda, clientes, financeiro e seu link público.</p></div>" +
+    "<p>O salão <strong>" + esc(s.name || "") + "</strong> já está cadastrado no plano <strong>" + esc(plan.name) + "</strong>.</p></div>" +
+    '<div class="selected-plan"><div><span>Plano ' + esc(plan.name) + "</span><strong>" + esc(planPriceLine(plan)) + "</strong></div>" +
+    '<span class="badge warn">Aguardando pagamento</span></div>' +
     (extra ? '<div class="alert ok">' + esc(extra) + "</div>" : "") +
-    '<button class="btn btn-rose btn-block btn-lg" data-action="checkout">Ativar agenda — ' + PLAN_PRICE_LABEL + "</button>" +
-    '<p class="small muted" style="text-align:center">Pagamento seguro via InfinitePay (Pix ou cartão). Confirmou, libera na hora. Sem renovação automática.</p>' +
+    '<div class="plan-picker-grid pending-plans" role="group" aria-label="Trocar plano antes de pagar">' +
+    state.plans.map((p) => '<button type="button" class="plan-radio' + (p.id === plan.id ? " selected" : "") + '" data-action="pending-plan" data-plan="' + p.id + '" aria-pressed="' + (p.id === plan.id) + '">' +
+      "<strong>" + esc(p.name) + "</strong><span>" + esc(planShortPrice(p)) + "</span></button>").join("") + "</div>" +
+    '<button class="btn btn-rose btn-block btn-lg" data-action="checkout" data-plan="' + plan.id + '">Ativar ' + esc(plan.name) + " — " + esc(planShortPrice(plan)) + "</button>" +
+    '<p class="small muted center">Pagamento seguro via InfinitePay (Pix ou cartão). Confirmou, libera o painel.' +
+    (plan.maintenanceCents > 0 ? " A manutenção de " + money(plan.maintenanceCents) + "/mês mantém os serviços contínuos do plano." : " Sem mensalidade de manutenção neste plano.") + "</p>" +
     '<form id="form-pending-data" class="mt"><h2 style="font-size:20px">Completar dados do salão</h2>' +
     '<div class="logo-upload"><div id="pending-logo-preview">' + logoHtml(s) + "</div><div>" +
     field("Foto da logo", '<input class="input" type="file" id="pending-logo" accept="image/png,image/jpeg,image/webp">') + "</div></div>" +
@@ -334,6 +683,7 @@ function renderPending(extra) {
     "</section></main>";
   wireLogoInput("pending-logo", "pending-logo-preview", salesDraft);
   salesDraft.logoDataUrl = "";
+  if (!state.plansLoaded) loadPlans().then(() => { if ($("#form-pending-data")) renderPending(extra); });
 }
 
 async function renderReturn() {
@@ -367,7 +717,7 @@ async function renderReturn() {
         data = await api("/api/checkout/status?" + qs.toString(), { noAuthRedirect: true });
       }
       if (data.paid) {
-        msg.innerHTML = "<strong>Pagamento confirmado!</strong> Sua agenda está ativa por 30 dias. 🎉";
+        msg.innerHTML = "<strong>Pagamento confirmado!</strong> Seu plano está ativo e o painel já foi liberado. 🎉";
         showActions(true);
         return;
       }
@@ -392,7 +742,7 @@ function renderAuth(mode, extra, prefillEmail) {
   mode = mode || "login";
   const titles = {
     login: ["Bem-vinda de volta", "Entre para ver a agenda do seu salão."],
-    register: ["Ative sua agenda", "R$ 100,00 por 30 dias de agenda ativa."],
+    register: ["Ative seu salão", "Planos a partir de R$ 100,00 em pagamento único."],
     invite: ["Tenho um convite", "Use o código que o salão te enviou."],
     recovery: ["Esqueci minha senha", "Use um dos seus códigos de recuperação."],
   };
@@ -473,55 +823,116 @@ const TABS = [
   { id: "inicio", label: "Início", icon: "⌂" },
   { id: "agenda", label: "Agenda", icon: "▦" },
   { id: "clientes", label: "Clientes", icon: "♡" },
-  { id: "servicos", label: "Serviços", icon: "✂" },
+  { id: "servicos", label: "Catálogo", icon: "✂" },
   { id: "profissionais", label: "Equipe", icon: "✿" },
   { id: "financeiro", label: "Financeiro", icon: "R$", finance: true },
-  { id: "mensagens", label: "Mensagens", icon: "✉" },
+  { id: "mensagens", label: "WhatsApp", icon: "✉" },
+  { id: "conversas", label: "Conversas", icon: "◐", settings: true },
   { id: "planos", label: "Planos", icon: "◆", settings: true },
   { id: "config", label: "Ajustes", icon: "⚙", settings: true },
 ];
 const visibleTabs = () => TABS.filter((t) => (!t.finance || canFinance()) && (!t.settings || canSettings()));
 
+/* Menu hambúrguer: gaveta sobreposta no celular e no desktop.
+   Não trava a rolagem da página nem esconde o conteúdo atrás de uma
+   coluna fixa — abre por cima, com overlay translúcido, e fecha com
+   Esc, clique fora, botão fechar ou ao trocar de aba. */
+let lastMenuTrigger = null;
+function setMenu(open, opts) {
+  opts = opts || {};
+  state.menuOpen = !!open;
+  const drawer = $("#app-drawer");
+  const overlay = $("#menu-overlay");
+  const toggle = $("#menu-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", String(state.menuOpen));
+    toggle.setAttribute("aria-label", state.menuOpen ? "Fechar menu" : "Abrir menu");
+  }
+  if (drawer) {
+    drawer.classList.toggle("open", state.menuOpen);
+    drawer.setAttribute("aria-hidden", String(!state.menuOpen));
+    if ("inert" in drawer) drawer.inert = !state.menuOpen;
+  }
+  if (overlay) overlay.hidden = !state.menuOpen;
+  document.body.classList.toggle("menu-open", state.menuOpen);
+  if (state.menuOpen && opts.focus !== false) {
+    const target = drawer && (drawer.querySelector("[data-action='menu-close']") || drawer.querySelector("nav button"));
+    if (target) setTimeout(() => target.focus(), 30);
+  }
+  if (!state.menuOpen && opts.returnFocus !== false && lastMenuTrigger && document.contains(lastMenuTrigger)) {
+    lastMenuTrigger.focus();
+  }
+}
+function openMenu(trigger) { lastMenuTrigger = trigger || $("#menu-toggle"); setMenu(true); }
+function closeMenu(opts) { if (state.menuOpen) setMenu(false, opts); }
+function toggleMenu(trigger) { if (state.menuOpen) closeMenu(); else openMenu(trigger); }
+
 function renderApp() {
   if (!visibleTabs().some((t) => t.id === state.tab)) state.tab = "inicio";
+  state.menuOpen = false;
+  document.body.classList.remove("menu-open");
   const salonName = (state.salon && state.salon.name) || "Meu salão";
-  const navBtn = (t) => '<button data-action="tab" data-tab="' + t.id + '" aria-current="' + (state.tab === t.id ? "page" : "false") + '"><span class="ic" aria-hidden="true">' + t.icon + "</span>" + esc(t.label) + "</button>";
+  const plan = currentPlan();
+  const navBtn = (t) => '<button data-action="tab" data-tab="' + t.id + '"' + (state.tab === t.id ? ' aria-current="page"' : "") + '><span class="ic" aria-hidden="true">' + t.icon + "</span>" + esc(t.label) +
+    (t.id === "conversas" && !featureEnabled("agente_24h") ? '<span class="nav-lock">Superior</span>' : "") + "</button>";
+  const bottomTabs = visibleTabs().filter((t) => ["inicio", "agenda", "clientes", "servicos", "planos"].includes(t.id));
   appEl().innerHTML =
     '<div class="shell">' +
-    '<aside class="side"><div class="brand">' + logoHtml(state.salon, "sm") + '<div><b>Salão Agenda</b><span>' + esc(salonName) + "</span></div></div>" +
+    '<div class="menu-overlay" id="menu-overlay" data-action="menu-overlay" hidden></div>' +
+    '<aside class="side drawer" id="app-drawer" aria-label="Menu do painel" aria-hidden="true" inert>' +
+    '<div class="brand">' + logoHtml(state.salon, "sm") + '<div class="grow"><b>Salão Agenda</b><span>' + esc(salonName) + "</span>" +
+    (plan ? '<span class="badge gold-badge">Plano ' + esc(plan.name) + "</span>" : "") + "</div>" +
+    '<button class="icon-btn drawer-close" data-action="menu-close" aria-label="Fechar menu">✕</button></div>' +
     "<nav aria-label=\"Navegação principal\">" + visibleTabs().map(navBtn).join("") + "</nav>" +
     '<div class="spacer"></div><div class="who">' + esc((state.user && state.user.name) || "") + "<br>" + esc((state.user && state.user.email) || "") +
     '<br><button class="btn btn-sm mt" data-action="logout">Sair</button></div></aside>' +
     '<main class="main" id="conteudo">' +
-    '<div class="topbar">' + logoHtml(state.salon, "sm") + '<div class="grow"><div class="salon-name">' + esc(salonName) + '</div><div class="user-line">' + esc((state.user && state.user.name) || "") + "</div></div>" +
+    '<div class="topbar">' +
+    '<button class="icon-btn menu-toggle" id="menu-toggle" data-action="menu-toggle" aria-expanded="false" aria-controls="app-drawer" aria-label="Abrir menu">' +
+    '<span class="hamburger" aria-hidden="true"><span></span><span></span><span></span></span></button>' +
+    logoHtml(state.salon, "sm") +
+    '<div class="grow"><div class="salon-name">' + esc(salonName) + '</div><div class="user-line">' + esc((state.user && state.user.name) || "") +
+    (plan ? " · Plano " + esc(plan.name) : "") + "</div></div>" +
+    (canSettings() ? '<button class="btn btn-sm topbar-plan" data-action="tab" data-tab="planos">Meu plano</button>' : "") +
     '<button class="btn btn-sm" data-action="logout">Sair</button></div>' +
     subscriptionBanner() +
     '<div id="page">' + loadingHtml() + "</div></main>" +
-    '<nav class="bottom-nav" aria-label="Navegação principal">' + visibleTabs().map(navBtn).join("") + "</nav></div>";
+    '<nav class="bottom-nav" aria-label="Atalhos">' + bottomTabs.map(navBtn).join("") + "</nav></div>";
   renderPage();
 }
 function subscriptionBanner() {
-  const sub = state.subscription || (state.salon && state.salon.subscription);
+  const sub = currentSubscription();
   if (!sub) return "";
-  if (sub.status === "expired") {
-    return '<div class="alert bad sub-banner"><span><strong>Sua agenda venceu.</strong> Modo leitura: você consulta e exporta tudo, e o link público está pausado.</span>' +
-      '<button class="btn btn-rose btn-sm" data-action="checkout">Renovar — ' + PLAN_PRICE_LABEL + "</button></div>";
+  const plan = currentPlan();
+  const ends = maintenanceEndsAt(sub);
+  const days = sub.maintenanceDaysLeft != null ? Number(sub.maintenanceDaysLeft) : sub.daysLeft != null ? Number(sub.daysLeft) : daysUntil(ends);
+  const status = String(sub.status || "").toLowerCase();
+  if (status === "expired" || status === "past_due" || status === "overdue" || (days != null && days < 0 && plan && plan.maintenanceCents > 0)) {
+    return '<div class="alert bad sub-banner"><span><strong>' +
+      (plan && plan.maintenanceCents > 0 ? "A manutenção do plano " + esc(plan.name) + " venceu." : "Seu plano venceu.") +
+      "</strong> Seus dados ficam guardados; renove para reativar os serviços do plano.</span>" +
+      (canSettings() ? '<button class="btn btn-rose btn-sm" data-action="checkout-plan" data-type="maintenance" data-plan="' + esc(plan ? plan.id : "basico") + '">Renovar agora</button>' : "") + "</div>";
   }
-  if (sub.status === "active" && !sub.legacy && sub.daysLeft != null && sub.daysLeft <= 5) {
-    return '<div class="alert warn sub-banner"><span>Sua agenda vence em <strong>' + sub.daysLeft + (sub.daysLeft === 1 ? " dia" : " dias") +
-      "</strong> (" + fmtDate(sub.planEndsAt) + "). Renove e os dias somam ao vencimento.</span>" +
-      '<button class="btn btn-sm" data-action="checkout">Renovar — ' + PLAN_PRICE_LABEL + "</button></div>";
+  if ((status === "active" || status === "maintenance_due") && !sub.legacy && days != null && days <= 7 && ends) {
+    return '<div class="alert warn sub-banner"><span>' +
+      (plan && plan.maintenanceCents > 0
+        ? "A manutenção do plano <strong>" + esc(plan.name) + "</strong> vence em <strong>" + days + (days === 1 ? " dia" : " dias") + "</strong> (" + fmtDate(ends) + ")."
+        : "Seu plano vence em <strong>" + days + (days === 1 ? " dia" : " dias") + "</strong> (" + fmtDate(ends) + ").") +
+      "</span>" +
+      (canSettings() ? '<button class="btn btn-sm" data-action="tab" data-tab="planos">Ver planos</button>' : "") + "</div>";
   }
   return "";
 }
 async function loadCatalog(force) {
   if (!force && state.services.length && state.professionals.length) return;
-  const [s, p, c] = await Promise.all([
+  const [s, p, c, prod] = await Promise.all([
     api("/api/services"), api("/api/professionals"), api("/api/clients"),
+    api("/api/products").catch(() => ({ products: [] })),
   ]);
   state.services = pickList(s, ["services"]);
   state.professionals = pickList(p, ["professionals"]);
   state.clients = pickList(c, ["clients"]);
+  state.products = pickList(prod, ["products"]);
 }
 const serviceById = (id) => state.services.find((s) => String(s.id) === String(id));
 const profById = (id) => state.professionals.find((p) => String(p.id) === String(id));
@@ -538,6 +949,7 @@ async function renderPage() {
     else if (state.tab === "profissionais") await pageProfessionals(page);
     else if (state.tab === "financeiro") await pageFinance(page);
     else if (state.tab === "mensagens") { const preset = state.msgPreset; state.msgPreset = null; await pageMessages(page, preset); }
+    else if (state.tab === "conversas") await pageConversations(page);
     else if (state.tab === "planos") await pagePlans(page);
     else if (state.tab === "config") await pageSettings(page);
   } catch (e) {
@@ -908,21 +1320,65 @@ async function openClientHistory(c) {
   } catch (e) { errToast(e); closeModal(); }
 }
 
-/* ---------------- Serviços ---------------- */
+/* ---------------- Catálogo: serviços + produtos ---------------- */
+const productById = (id) => state.products.find((p) => String(p.id) === String(id));
+function catalogItemHtml(item, kind) {
+  const isProduct = kind === "produto";
+  const stock = item.stockQty != null ? item.stockQty : item.stock != null ? item.stock : item.quantity != null ? item.quantity : item.estoque;
+  return '<article class="item catalog-item"><div class="main">' +
+    '<div class="title">' + esc(item.name) +
+    (item.active === false ? ' <span class="badge bad">Inativo</span>' : "") +
+    (isProduct && stock != null && Number(stock) <= 0 ? ' <span class="badge warn">Sem estoque</span>' : "") + "</div>" +
+    '<div class="meta">' + esc(item.category || "Geral") +
+    (!isProduct && item.durationMin ? " · " + item.durationMin + " min" : "") +
+    (isProduct && stock != null ? " · estoque: " + esc(stock) : "") +
+    (!isProduct && item.professionalIds && item.professionalIds.length
+      ? " · " + item.professionalIds.map((id) => esc((profById(id) || {}).name || "")).filter(Boolean).join(", ")
+      : !isProduct ? " · toda a equipe" : "") +
+    (item.description ? "<br>" + esc(item.description) : "") + "</div>" +
+    '<div class="row mt"><button class="btn btn-sm" data-action="' + (isProduct ? "product-edit" : "service-edit") + '" data-id="' + item.id + '">Editar</button></div></div>' +
+    '<strong class="catalog-price">' + money(item.priceCents) + "</strong></article>";
+}
 async function pageServices(page) {
   await loadCatalog(true);
-  const byCat = {};
-  state.services.forEach((s) => { const k = s.category || "Geral"; (byCat[k] = byCat[k] || []).push(s); });
-  page.innerHTML = pageHead("Serviços", "O que seu salão oferece e por quanto",
-    '<button class="btn btn-rose" data-action="service-new">+ Novo serviço</button>') +
-    (state.services.length ? Object.keys(byCat).sort().map((cat) =>
-      '<section class="section"><h2>' + esc(cat) + '</h2><div class="list">' + byCat[cat].map((s) =>
-        '<article class="item"><div class="main"><div class="title">' + esc(s.name) + (s.active === false ? ' <span class="badge bad">Inativo</span>' : "") + '</div>' +
-        '<div class="meta">' + s.durationMin + " min · " + money(s.priceCents) +
-        ((s.professionalIds && s.professionalIds.length) ? " · " + s.professionalIds.map((id) => esc((profById(id) || {}).name || "")).filter(Boolean).join(", ") : " · toda a equipe") + "</div>" +
-        '<div class="row mt"><button class="btn btn-sm" data-action="service-edit" data-id="' + s.id + '">Editar</button></div></div>' +
-        '<strong style="font-family:var(--serif);color:var(--plum)">' + money(s.priceCents) + "</strong></article>").join("") + "</div></section>").join("")
-      : emptyHtml("✂", "Nenhum serviço cadastrado", "Cadastre corte, coloração, manicure… para começar a agendar."));
+  const q = state.catalogSearch.toLowerCase();
+  const match = (item) => !q || (item.name + " " + (item.category || "") + " " + (item.description || "")).toLowerCase().includes(q);
+  const services = state.services.filter(match);
+  const products = state.products.filter(match);
+  const group = (list) => {
+    const byCat = {};
+    list.forEach((s) => { const k = s.category || "Geral"; (byCat[k] = byCat[k] || []).push(s); });
+    return byCat;
+  };
+  const grouped = (list, kind) => Object.keys(group(list)).sort().map((cat) =>
+    '<section class="section"><h3 class="catalog-cat">' + esc(cat) + '</h3><div class="list">' +
+    group(list)[cat].map((item) => catalogItemHtml(item, kind)).join("") + "</div></section>").join("");
+  const view = state.catalogView;
+  page.innerHTML = pageHead("Catálogo", "Serviços e produtos que aparecem na página pública do salão",
+    '<div class="row"><button class="btn" data-action="product-new">+ Novo produto</button>' +
+    '<button class="btn btn-rose" data-action="service-new">+ Novo serviço</button></div>') +
+    '<div class="toolbar"><div class="seg" role="group" aria-label="Tipo de item do catálogo">' +
+    [["servicos", "Serviços (" + state.services.length + ")"], ["produtos", "Produtos (" + state.products.length + ")"], ["todos", "Tudo"]]
+      .map(([v, label]) => '<button data-action="catalog-view" data-view="' + v + '" aria-pressed="' + (view === v) + '">' + label + "</button>").join("") + "</div>" +
+    '<input class="input" id="catalog-search" type="search" placeholder="Buscar no catálogo…" value="' + esc(state.catalogSearch) + '" aria-label="Buscar no catálogo"></div>' +
+    ((view === "servicos" || view === "todos")
+      ? '<h2 class="catalog-title">Serviços</h2>' + (services.length ? grouped(services, "servico")
+        : emptyHtml("✂", q ? "Nenhum serviço encontrado" : "Nenhum serviço cadastrado", "Cadastre corte, coloração, manicure… para começar a agendar."))
+      : "") +
+    ((view === "produtos" || view === "todos")
+      ? '<h2 class="catalog-title">Produtos</h2>' + (products.length ? grouped(products, "produto")
+        : emptyHtml("✿", q ? "Nenhum produto encontrado" : "Nenhum produto cadastrado", "Cadastre shampoos, máscaras e kits para vender na página pública."))
+      : "") +
+    '<div class="alert info">O catálogo ativo aparece automaticamente no seu link público. Produto sem estoque continua visível com aviso, para a cliente perguntar pelo WhatsApp.</div>';
+  const search = $("#catalog-search");
+  search.addEventListener("input", () => {
+    state.catalogSearch = search.value;
+    clearTimeout(search._t);
+    search._t = setTimeout(() => {
+      const pos = search.selectionStart;
+      pageServices(page).then(() => { const s2 = $("#catalog-search"); if (s2) { s2.focus(); s2.setSelectionRange(pos, pos); } });
+    }, 350);
+  });
 }
 function openServiceModal(s) {
   s = s || {};
@@ -934,26 +1390,58 @@ function openServiceModal(s) {
     field("Categoria", input("category", 'maxlength="40" list="cats" placeholder="Cabelo" value="' + esc(s.category || "") + '"') + '<datalist id="cats">' + cats.map((c) => '<option value="' + esc(c) + '">').join("") + "</datalist>") +
     field("Duração (min)", input("durationMin", 'type="number" min="5" step="5" required value="' + (s.durationMin || 60) + '"')) +
     field("Preço (R$)", input("price", 'inputmode="decimal" required value="' + centsToInput(s.priceCents || 0) + '"')) + "</div>" +
+    field("Descrição (aparece no catálogo público)", '<textarea class="input" name="description" maxlength="300" placeholder="Ex.: Inclui lavagem, corte e finalização.">' + esc(s.description || "") + "</textarea>") +
     '<div class="field"><label>Quem faz este serviço</label><div class="chips" id="svc-profs">' +
     state.professionals.map((p) => '<button type="button" class="chip" data-id="' + p.id + '" aria-pressed="' + ((s.professionalIds || []).map(String).includes(String(p.id))) + '">' + esc(p.name) + "</button>").join("") +
     '</div><span class="hint">Nenhuma marcada = toda a equipe faz.</span></div>' +
-    '<label class="check"><input type="checkbox" name="active"' + (s.active === false ? "" : " checked") + "> Serviço ativo (aparece no agendamento)</label>" +
+    '<label class="check"><input type="checkbox" name="active"' + (s.active === false ? "" : " checked") + "> Serviço ativo (aparece no agendamento e no catálogo)</label>" +
     '<div class="row mt" style="justify-content:space-between">' +
     (s.id ? '<button type="button" class="btn btn-danger" id="svc-delete">Excluir</button>' : "<span></span>") +
     '<span class="row"><button type="button" class="btn" data-action="modal-close">Cancelar</button><button class="btn btn-rose" type="submit">Salvar</button></span></div></form>');
   $$("#svc-profs .chip").forEach((chip) => chip.addEventListener("click", () => chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"))));
-  if (s.id) $("#svc-delete").addEventListener("click", () => confirmModal("Excluir serviço?", '"' + s.name + '" será removido do cardápio.', "Excluir", async () => {
+  if (s.id) $("#svc-delete").addEventListener("click", () => confirmModal("Excluir serviço?", '"' + s.name + '" será removido do catálogo.', "Excluir", async () => {
     await api("/api/services/" + s.id, { method: "DELETE" }); toast("Serviço excluído.", "ok"); renderPage();
   }, true));
   $("#form-service").addEventListener("submit", async (ev) => {
     ev.preventDefault(); setBusy(ev.target, true);
     try {
       const d = formData(ev.target);
-      const payload = { name: d.name, category: d.category || "Geral", durationMin: Number(d.durationMin), priceCents: reaisToCents(d.price),
+      const payload = { name: d.name, category: d.category || "Geral", description: d.description || "", durationMin: Number(d.durationMin), priceCents: reaisToCents(d.price),
         professionalIds: $$("#svc-profs .chip[aria-pressed='true']").map((c) => c.dataset.id), active: !!ev.target.active.checked };
       if (s.id) await api("/api/services/" + s.id, { method: "PUT", body: payload });
       else await api("/api/services", { method: "POST", body: payload });
       closeModal(); toast("Serviço salvo!", "ok"); renderPage();
+    } catch (e) { errToast(e); setBusy(ev.target, false); }
+  });
+}
+function openProductModal(p) {
+  p = p || {};
+  const cats = Array.from(new Set(state.products.map((x) => x.category).filter(Boolean)));
+  const stock = p.stockQty != null ? p.stockQty : p.stock != null ? p.stock : p.quantity != null ? p.quantity : "";
+  openModal(p.id ? "Editar produto" : "Novo produto",
+    '<form id="form-product">' +
+    field("Nome do produto", input("name", 'required maxlength="100" placeholder="Ex.: Máscara de hidratação 300g" value="' + esc(p.name || "") + '"')) +
+    '<div class="grid3">' +
+    field("Categoria", input("category", 'maxlength="40" list="prod-cats" placeholder="Cuidados em casa" value="' + esc(p.category || "") + '"') + '<datalist id="prod-cats">' + cats.map((c) => '<option value="' + esc(c) + '">').join("") + "</datalist>") +
+    field("Preço (R$)", input("price", 'inputmode="decimal" required value="' + centsToInput(p.priceCents || 0) + '"')) +
+    field("Estoque", input("stock", 'type="number" min="0" step="1" placeholder="0" value="' + esc(stock) + '"')) + "</div>" +
+    field("Descrição (aparece no catálogo público)", '<textarea class="input" name="description" maxlength="300" placeholder="Ex.: Para cabelos secos; retirada no salão ou reserva pelo WhatsApp.">' + esc(p.description || "") + "</textarea>") +
+    '<label class="check"><input type="checkbox" name="active"' + (p.active === false ? "" : " checked") + "> Produto ativo (aparece no catálogo público)</label>" +
+    '<div class="row mt" style="justify-content:space-between">' +
+    (p.id ? '<button type="button" class="btn btn-danger" id="prod-delete">Excluir</button>' : "<span></span>") +
+    '<span class="row"><button type="button" class="btn" data-action="modal-close">Cancelar</button><button class="btn btn-rose" type="submit">Salvar produto</button></span></div></form>');
+  if (p.id) $("#prod-delete").addEventListener("click", () => confirmModal("Excluir produto?", '"' + p.name + '" será removido do catálogo.', "Excluir", async () => {
+    await api("/api/products/" + p.id, { method: "DELETE" }); toast("Produto excluído.", "ok"); renderPage();
+  }, true));
+  $("#form-product").addEventListener("submit", async (ev) => {
+    ev.preventDefault(); setBusy(ev.target, true);
+    try {
+      const d = formData(ev.target);
+      const payload = { name: d.name, category: d.category || "Geral", description: d.description || "",
+        priceCents: reaisToCents(d.price), stockQty: d.stock === "" ? null : Number(d.stock), active: !!ev.target.active.checked };
+      if (p.id) await api("/api/products/" + p.id, { method: "PUT", body: payload });
+      else await api("/api/products", { method: "POST", body: payload });
+      closeModal(); toast("Produto salvo!", "ok"); state.catalogView = "produtos"; renderPage();
     } catch (e) { errToast(e); setBusy(ev.target, false); }
   });
 }
@@ -1083,15 +1571,39 @@ async function pageFinance(page) {
   $("#fin-to").addEventListener("change", (e) => { state.finance.to = e.target.value; renderPage(); });
 }
 
-/* ---------------- Mensagens ---------------- */
+/* ---------------- Automação de WhatsApp (com prévia, sem envio automático) ---------------- */
+const WA_FLOWS = [
+  { type: "confirmacao", title: "Confirmação do agendamento", when: "Logo depois de agendar", steps: ["Cliente agenda pelo link", "Você gera a confirmação aqui", "Confere a prévia e envia no WhatsApp"] },
+  { type: "lembrete", title: "Lembrete do horário", when: "Na véspera ou no dia", steps: ["Veja os próximos agendamentos", "Gere o lembrete com data e hora", "Envie com um toque, sem digitar tudo"] },
+  { type: "remarcacao", title: "Remarcação sem atrito", when: "Quando o horário muda", steps: ["Remarque na agenda", "Gere a mensagem com o novo horário", "Cliente confirma pelo WhatsApp"] },
+  { type: "retorno", title: "Retorno de quem sumiu", when: "Clientes há tempos sem voltar", steps: ["Identifique quem está devendo uma visita", "Gere o convite de retorno", "Envie só para quem você escolher"] },
+  { type: "aniversario", title: "Aniversário", when: "No mês do aniversário", steps: ["Veja aniversariantes no início", "Gere a mensagem de parabéns", "Convide para um cuidado especial"] },
+];
 async function pageMessages(page, preset) {
   await loadCatalog(true);
   const from = addDaysISO(todayISO(), -7), to = addDaysISO(todayISO(), 30);
   const appts = cacheAppts(await fetchAppointments(from, to));
   const active = appts.filter((a) => !["cancelado"].includes(a.status));
-  page.innerHTML = pageHead("Mensagens", "Prontas para copiar ou abrir no WhatsApp — você envia, nada é automático") +
-    '<div class="card"><form id="form-msg">' +
-    field("Tipo de mensagem", '<div class="chips" id="msg-types">' +
+  const soon = active.filter((a) => ["agendado", "confirmado"].includes(a.status) && a.date >= todayISO()).slice(0, 8);
+  page.innerHTML = pageHead("Automação de WhatsApp", "Templates, fluxos e lembretes prontos — você confere a prévia e envia. Nada é automático sem você ver.") +
+    '<div class="alert info"><strong>Sem envio automático:</strong> o Salão Agenda monta a mensagem com nome, serviço, data e hora. Quem toca em enviar é você, no seu WhatsApp.</div>' +
+    '<section class="section"><h2>Fluxos prontos</h2><div class="flow-grid">' +
+    WA_FLOWS.map((f) => '<article class="card flow-card"><span class="badge rose">' + esc(f.when) + "</span><h3>" + esc(f.title) + "</h3>" +
+      "<ol>" + f.steps.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ol>" +
+      '<button class="btn btn-sm btn-primary" data-action="msg-flow" data-type="' + f.type + '">Usar este fluxo</button></article>').join("") +
+    "</div></section>" +
+    '<section class="section"><h2>Lembretes próximos</h2>' +
+    (soon.length ? '<div class="list">' + soon.map((a) =>
+      '<article class="item"><div class="appt-time">' + minToHHMM(a.startMin) + "<small>" + esc(fmtDate(a.date)) + '</small></div><div class="main">' +
+      '<div class="title">' + esc(a.clientName || "Cliente") + " " + statusBadge(a.status) + '</div><div class="meta">' +
+      esc(a.serviceName || "Serviço") + " · " + esc(a.professionalName || "") + "</div>" +
+      '<div class="row mt"><button class="btn btn-sm" data-action="msg-appt" data-id="' + a.id + '" data-type="lembrete">Gerar lembrete</button>' +
+      '<button class="btn btn-sm" data-action="msg-appt" data-id="' + a.id + '" data-type="confirmacao">Confirmar</button></div></div></article>').join("") + "</div>"
+      : emptyHtml("✉", "Nenhum lembrete próximo", "Quando houver agendamentos futuros, eles aparecem aqui.")) + "</section>" +
+    '<section class="section card" id="msg-generator"><h2>Gerador de mensagens</h2>' +
+    '<p class="small muted">Escolha o template, o agendamento ou a cliente, e edite a prévia antes de copiar ou abrir no WhatsApp.</p>' +
+    '<form id="form-msg">' +
+    field("Template", '<div class="chips" id="msg-types">' +
       Object.keys(MSG_TYPES).map((t, i) => '<button type="button" class="chip" data-type="' + t + '" aria-pressed="' + ((preset && preset.type ? preset.type === t : i === 0)) + '">' + MSG_TYPES[t] + "</button>").join("") + "</div>") +
     '<div class="grid2">' +
     field("Agendamento", '<select class="input" id="msg-appt"><option value="">— nenhum —</option>' +
@@ -1099,7 +1611,7 @@ async function pageMessages(page, preset) {
     field("Cliente", '<select class="input" id="msg-client"><option value="">— nenhuma —</option>' +
       state.clients.map((c) => '<option value="' + c.id + '"' + (preset && String(preset.clientId) === String(c.id) ? " selected" : "") + ">" + esc(c.name) + "</option>").join("") + "</select>") + "</div>" +
     '<button class="btn btn-primary" type="submit">Gerar mensagem</button></form>' +
-    '<div id="msg-result" class="mt"></div></div>';
+    '<div id="msg-result" class="mt"></div></section>';
   $$("#msg-types .chip").forEach((chip) => chip.addEventListener("click", () => {
     $$("#msg-types .chip").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
   }));
@@ -1122,36 +1634,202 @@ async function pageMessages(page, preset) {
   };
   $("#form-msg").addEventListener("submit", (ev) => { ev.preventDefault(); generate(); });
   if (preset && (preset.appointmentId || preset.clientId)) generate();
+  else if (preset && preset.type) {
+    const gen = $("#msg-generator");
+    if (gen) gen.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 }
 
-/* ---------------- Planos + cartão compartilhável ---------------- */
+/* ---------------- Painel de planos + cartão compartilhável ---------------- */
+function planPanelCardHtml(plan, currentId) {
+  const isCurrent = plan.id === currentId;
+  const current = planById(currentId);
+  const isUpgrade = current && plan.rank > current.rank;
+  const isDowngrade = current && plan.rank < current.rank;
+  let cta;
+  if (isCurrent && plan.maintenanceCents > 0)
+    cta = '<button class="btn btn-rose btn-block" data-action="checkout-plan" data-type="maintenance" data-plan="' + plan.id + '">Renovar manutenção — ' + money(plan.maintenanceCents) + "/mês</button>";
+  else if (isCurrent)
+    cta = '<button class="btn btn-block" disabled aria-disabled="true">Plano atual ativo</button>';
+  else if (isUpgrade)
+    cta = '<button class="btn ' + (plan.id === "empresarial" ? "btn-rose" : "btn-primary") + ' btn-block" data-action="checkout-plan" data-type="upgrade" data-plan="' + plan.id + '">Fazer upgrade — diferença de ' + money(plan.activationCents - current.activationCents) + "</button>" +
+      '<p class="small muted plan-note">Upgrade paga só a diferença de ativação, com os primeiros 30 dias de manutenção incluídos.</p>';
+  else if (isDowngrade)
+    cta = '<button class="btn btn-block" disabled aria-disabled="true">Plano menor que o atual</button>' +
+      '<p class="small muted plan-note">Para mudar para um plano menor, fale com o suporte.</p>';
+  else
+    cta = '<button class="btn btn-rose btn-block" data-action="checkout-plan" data-plan="' + plan.id + '">Ativar ' + esc(plan.name) + "</button>";
+  return '<article class="plan-option' + (plan.id === "empresarial" ? " featured" : "") + (isCurrent ? " selected" : "") + '">' +
+    (isCurrent ? '<span class="plan-flag current">Seu plano atual</span>' : plan.id === "empresarial" ? '<span class="plan-flag">Mais escolhido</span>' : "") +
+    '<p class="plan-kicker">Plano</p><h3>' + esc(plan.name) + "</h3>" +
+    '<p class="plan-tagline">' + esc(plan.tagline) + "</p>" +
+    '<div class="plan-amount"><strong>' + money(plan.activationCents) + "</strong><span>" + esc(plan.activationLabel) + "</span></div>" +
+    (plan.maintenanceCents > 0
+      ? '<p class="plan-maintenance">+ <strong>' + money(plan.maintenanceCents) + "/mês</strong> de manutenção</p>"
+      : '<p class="plan-maintenance"><strong>Sem mensalidade</strong> de manutenção</p>') +
+    '<ul class="plan-features">' + plan.highlights.map((h) => "<li>" + esc(h) + "</li>").join("") + "</ul>" + cta + "</article>";
+}
+function deploymentSectionHtml(data) {
+  const dep = deploymentOf(data);
+  const items = [
+    { title: "Domínio próprio", icon: "◎", key: "dominio", value: dep.domain, hint: "Endereço profissional do seu salão." },
+    { title: "Site do salão", icon: "▦", key: "site", value: dep.site, hint: "Página profissional ligada à agenda e ao catálogo." },
+    { title: "SEO no Google", icon: "⌕", key: "seo", value: dep.seo, hint: "Estrutura para aparecer nas buscas locais." },
+  ];
+  return '<section class="section card"><div class="row between"><div><h2>Implantação: domínio, site e SEO</h2>' +
+    '<p class="small muted">Acompanhe o andamento sem precisar perguntar. Quando algo ficar pronto, o status muda aqui.</p></div>' +
+    (featureEnabled("site") ? "" : '<button class="btn btn-sm btn-primary" data-action="checkout-plan" data-type="upgrade" data-plan="empresarial">Conhecer o Empresarial</button>') + "</div>" +
+    '<div class="deploy-grid">' + items.map((item) => {
+      const st = deploymentItem(item.value, item.key);
+      return '<article class="deploy-card"><span class="benefit-ic" aria-hidden="true">' + item.icon + "</span><h3>" + esc(item.title) + "</h3>" +
+        '<p class="small muted">' + esc(item.hint) + '</p><span class="badge ' + st.cls + '">' + esc(st.label) + "</span>" +
+        (st.detail ? '<p class="small deploy-detail">' + (st.url ? '<a href="' + esc(st.url) + '" target="_blank" rel="noopener">' + esc(st.detail) + "</a>" : esc(st.detail)) + "</p>" : "") +
+        "</article>";
+    }).join("") + "</div></section>";
+}
 async function pagePlans(page) {
-  const data = await api("/api/subscription");
-  const ordersData = await api("/api/orders").catch(() => ({ orders: [] }));
-  state.subscription = data.subscription;
-  const sub = data.subscription || {};
-  const statusLabel = { active: sub.legacy ? "Ativa (conta antiga)" : "Ativa", pending: "Aguardando pagamento", expired: "Vencida — modo leitura" }[sub.status] || sub.status;
-  const orders = ordersData.orders || [];
-  page.innerHTML = pageHead("Planos", "Agenda ativa por 30 dias, sem renovação automática") +
-    '<section class="section card plan-card"><div class="row between"><div><h2>Agenda ativa — 30 dias</h2>' +
-    '<p class="muted">' + esc(statusLabel) +
-    (sub.planEndsAt ? " · vence em <strong>" + fmtDate(sub.planEndsAt) + "</strong>" +
-      (sub.status === "active" ? " (" + sub.daysLeft + (sub.daysLeft === 1 ? " dia restante" : " dias restantes") + ")" : "") : "") +
-    (sub.legacy ? " · sua conta é anterior à versão paga e continua ativa; ao renovar, passa a ter vencimento." : "") +
-    '</p></div><div class="plan-price"><strong>' + PLAN_PRICE_LABEL + "</strong><span>/ 30 dias</span></div></div>" +
-    '<button class="btn btn-rose btn-lg" data-action="checkout">' +
-    (sub.status === "active" ? "Renovar — " : "Ativar agenda — ") + PLAN_PRICE_LABEL + "</button>" +
-    '<p class="small muted">Pagamento via checkout seguro da InfinitePay (Pix ou cartão). Renovar soma 30 dias ao vencimento atual, sem perder dias restantes. Não há renovação automática nem cobrança escondida.</p></section>' +
+  const [data, ordersData] = await Promise.all([
+    api("/api/subscription").catch(() => ({})),
+    api("/api/orders").catch(() => ({ orders: [] })),
+    loadPlans(),
+  ]);
+  if (data.subscription) state.subscription = data.subscription;
+  if (data.deployment) state.deployment = data.deployment;
+  const sub = currentSubscription() || {};
+  const plan = currentPlan();
+  const status = subStatus(sub);
+  const ends = maintenanceEndsAt(sub);
+  const days = sub.maintenanceDaysLeft != null ? Number(sub.maintenanceDaysLeft) : sub.daysLeft != null ? Number(sub.daysLeft) : daysUntil(ends);
+  const orders = pickList(ordersData, ["orders"]);
+  const maintenanceAlert = (() => {
+    if (!plan || plan.maintenanceCents <= 0) {
+      if (plan) return '<div class="alert ok">Plano <strong>' + esc(plan.name) + "</strong> sem mensalidade de manutenção. Você não recebe cobrança mensal por ele.</div>";
+      return '<div class="alert warn">Nenhum plano ativo identificado. Escolha um plano abaixo para ativar.</div>';
+    }
+    if (days != null && days < 0)
+      return '<div class="alert bad"><strong>Manutenção vencida há ' + Math.abs(days) + (Math.abs(days) === 1 ? " dia" : " dias") + "</strong> (venceu em " + fmtDate(ends) + "). Renove para reativar agente, domínio, site e SEO. Agenda, catálogo e WhatsApp continuam funcionando.</div>";
+    if (days != null && days <= 7)
+      return '<div class="alert warn"><strong>Manutenção vence em ' + days + (days === 1 ? " dia" : " dias") + "</strong> (" + fmtDate(ends) + ", " + money(plan.maintenanceCents) + "/mês). Renove antes para não pausar os serviços contínuos.</div>";
+    if (ends)
+      return '<div class="alert ok">Manutenção em dia: próxima cobrança/vencimento em <strong>' + fmtDate(ends) + "</strong>" + (days != null ? " (" + days + " dias)" : "") + ".</div>";
+    return '<div class="alert info">Manutenção de <strong>' + money(plan.maintenanceCents) + "/mês</strong>. Assim que a data de vencimento for registrada, ela aparece aqui com alerta antecipado.</div>";
+  })();
+  page.innerHTML = pageHead("Planos", "Seu plano, manutenção, recursos liberados e implantação") +
+    '<section class="section card plan-card current-plan"><div class="row between"><div>' +
+    '<p class="plan-kicker">Plano atual</p><h2>' + esc(plan ? plan.name : "Sem plano ativo") + ' <span class="badge ' + status.cls + '">' + esc(status.label) + "</span></h2>" +
+    '<p class="muted">' + esc(plan ? plan.tagline : "Ative um plano para liberar agenda, catálogo e link público.") + "</p>" +
+    (ends ? '<p class="small">Manutenção/vencimento: <strong>' + fmtDate(ends) + "</strong>" + (days != null ? " · " + (days >= 0 ? days + (days === 1 ? " dia restante" : " dias restantes") : "vencido há " + Math.abs(days) + " dias") : "") + "</p>" : "") +
+    (sub.legacy ? '<p class="small muted">Sua conta é anterior aos planos atuais e continua ativa; ao fazer upgrade, passa a valer o novo plano.</p>' : "") +
+    '</div><div class="plan-price"><strong>' + esc(plan ? planShortPrice(plan) : "—") + "</strong><span>" +
+    esc(plan ? (plan.maintenanceCents > 0 ? "ativação + manutenção" : "pagamento único") : "") + "</span></div></div>" +
+    maintenanceAlert +
+    (Array.isArray(sub.alerts) && sub.alerts.length
+      ? sub.alerts.filter((a) => a && a.message).map((a) =>
+          '<div class="alert ' + (a.level === "critical" ? "bad" : a.level === "warning" ? "warn" : "info") + '">' + esc(a.message) + "</div>").join("")
+      : "") +
+    '<div class="row">' +
+    (plan && plan.maintenanceCents > 0 ? '<button class="btn btn-rose" data-action="checkout-plan" data-type="maintenance" data-plan="' + plan.id + '">Renovar manutenção — ' + money(plan.maintenanceCents) + "/mês</button>" : "") +
+    (plan && plan.rank < 3 ? '<button class="btn btn-primary" data-action="checkout-plan" data-type="upgrade" data-plan="' + (plan.rank === 1 ? "empresarial" : "enterprise") + '">Fazer upgrade para ' + (plan.rank === 1 ? "Empresarial" : "Enterprise") + " — diferença de " + money((plan.rank === 1 ? 30000 : 60000) - plan.activationCents) + "</button>" : "") +
+    '<span class="small muted">Pagamento via checkout seguro da InfinitePay (Pix ou cartão).</span></div></section>' +
+    '<section class="section"><div class="section-head left"><h2>Comparar e mudar de plano</h2>' +
+    '<p class="muted">Básico R$ 100,00 único · Empresarial R$ 300,00 + R$ 99,00/mês · Enterprise R$ 600,00 + R$ 197,00/mês.</p></div>' +
+    '<div class="plans-grid">' + state.plans.map((p) => planPanelCardHtml(p, plan ? plan.id : "")).join("") + "</div>" +
+    planComparisonHtml() + "</section>" +
+    '<section class="section card"><h2>Recursos do seu plano</h2><div class="feature-grid">' +
+    FEATURE_CATALOG.map((f) => {
+      const on = featureEnabled(f.key);
+      const needed = state.plans.find((p) => p.rank === f.minRank);
+      return '<article class="feature-item ' + (on ? "on" : "off") + '"><span class="feature-state" aria-hidden="true">' + (on ? "✓" : "🔒") + "</span><div>" +
+        "<strong>" + esc(f.label) + '</strong><p class="small muted">' + esc(f.desc) + "</p>" +
+        (on ? '<span class="badge ok">Liberado</span>'
+          : '<span class="badge">Bloqueado</span> ' + (needed ? '<button class="linkbtn" data-action="checkout-plan" data-type="upgrade" data-plan="' + needed.id + '">Liberar no ' + esc(needed.name) + "</button>" : "")) +
+        "</div></article>";
+    }).join("") + "</div></section>" +
+    deploymentSectionHtml(data) +
     cardSectionHtml() +
     '<section class="section card"><h2>Histórico de pagamentos</h2>' +
     (orders.length
-      ? '<div class="list">' + orders.map((o) =>
-          '<div class="item"><div class="main"><div class="title">' + money(o.amountCents) + " · " +
-          esc({ paid: "Pago", pending: "Aguardando", payment_not_confirmed: "Não confirmado", refunded: "Estornado", canceled: "Cancelado", checkout_error: "Checkout não abriu" }[o.status] || "Atualizando") +
-          '</div><div class="meta">' + fmtDate(o.paidAt || o.createdAt) + " · pedido " + esc(o.order_nsu) + "</div></div></div>").join("") + "</div>"
-      : emptyHtml("◆", "Nenhum pagamento ainda", "Quando você ativar ou renovar, o histórico aparece aqui.")) +
+      ? '<div class="list">' + orders.map((o) => {
+          const oPlan = planById(o.planId || o.plan_id || "");
+          return '<div class="item"><div class="main"><div class="title">' + money(o.amountCents) + " · " +
+            esc({ paid: "Pago", pending: "Aguardando", payment_not_confirmed: "Não confirmado", refunded: "Estornado", canceled: "Cancelado", checkout_error: "Checkout não abriu" }[o.status] || "Atualizando") +
+            (oPlan ? ' <span class="badge rose">Plano ' + esc(oPlan.name) + "</span>" : "") +
+            '</div><div class="meta">' + fmtDate(o.paidAt || o.createdAt) + (o.order_nsu ? " · pedido " + esc(o.order_nsu) : "") + "</div></div></div>";
+        }).join("") + "</div>"
+      : emptyHtml("◆", "Nenhum pagamento ainda", "Quando você ativar, renovar ou fazer upgrade, o histórico aparece aqui.")) +
     "</section>";
   wireCardSection();
+}
+
+/* ---------------- Conversas do agente 24h ---------------- */
+function conversationMessages(c) {
+  const raw = c.messages || c.history || c.turns || [];
+  if (Array.isArray(raw) && raw.length) return raw.map((m) => ({
+    role: String(m.role || m.from || m.sender || "").toLowerCase(),
+    text: m.text || m.message || m.content || "",
+    at: m.createdAt || m.at || m.time || "",
+  })).filter((m) => m.text);
+  const out = [];
+  if (c.question || c.lastQuestion || c.message) out.push({ role: "user", text: c.question || c.lastQuestion || c.message, at: c.createdAt || "" });
+  if (c.answer || c.reply || c.lastAnswer) out.push({ role: "assistant", text: c.answer || c.reply || c.lastAnswer, at: c.answeredAt || "" });
+  return out;
+}
+const conversationUnanswered = (c) =>
+  c.unanswered === true || c.needsReply === true || c.answered === false ||
+  ["unanswered", "pending", "sem_resposta", "aguardando"].includes(String(c.status || "").toLowerCase()) ||
+  !conversationMessages(c).some((m) => ["assistant", "agent", "bot", "agente"].includes(m.role));
+async function pageConversations(page) {
+  if (!featureEnabled("agente_24h")) {
+    page.innerHTML = pageHead("Conversas do agente", "Atendimento 24h no link público") +
+      '<section class="card locked-card"><span class="benefit-ic" aria-hidden="true">◐</span>' +
+      "<h2>Agente 24h é dos planos superiores</h2>" +
+      '<p class="muted">No seu plano atual, o link público agenda e mostra o catálogo, mas não conversa sozinho. ' +
+      "Nos planos <strong>Empresarial</strong> e <strong>Enterprise</strong>, o agente responde dúvidas a qualquer hora e as conversas — inclusive perguntas sem resposta — aparecem aqui.</p>" +
+      '<div class="row"><button class="btn btn-rose" data-action="checkout-plan" data-type="upgrade" data-plan="empresarial">Ativar Empresarial — R$ 300,00 + R$ 99,00/mês</button>' +
+      '<button class="btn" data-action="tab" data-tab="planos">Comparar planos</button></div></section>';
+    return;
+  }
+  let data = null, loadError = null;
+  for (const path of ["/api/agent/conversations", "/api/conversations"]) {
+    try { data = await api(path); break; }
+    catch (e) { loadError = e; if (e.status !== 404) break; }
+  }
+  const conversations = data ? pickList(data, ["conversations", "items"]) : [];
+  const explicitUnanswered = data ? pickList(data.unanswered || data.pendingQuestions || data.questions, ["questions", "items"]) : [];
+  const unanswered = explicitUnanswered.length ? explicitUnanswered : conversations.filter(conversationUnanswered);
+  const answered = conversations.filter((c) => !conversationUnanswered(c));
+  const convHtml = (c) => {
+    const msgs = conversationMessages(c);
+    const name = c.clientName || c.name || c.visitorName || "Visitante do link público";
+    const phone = c.whatsapp || c.phone || c.clientWhatsapp || "";
+    const when = c.updatedAt || c.lastMessageAt || c.createdAt || "";
+    const firstQuestion = (msgs.find((m) => ["user", "client", "cliente", "visitor"].includes(m.role)) || msgs[0] || {}).text || c.question || "";
+    return '<article class="item conversation"><div class="avatar" aria-hidden="true">' + esc(initials(name)) + '</div><div class="main">' +
+      '<div class="title">' + esc(name) + " " + (conversationUnanswered(c) ? '<span class="badge warn">Sem resposta</span>' : '<span class="badge ok">Respondida</span>') + "</div>" +
+      '<div class="meta">' + (when ? esc(fmtDate(when)) + " · " : "") + esc(firstQuestion) + "</div>" +
+      (msgs.length ? '<details class="conv-details"><summary>Ver conversa (' + msgs.length + (msgs.length === 1 ? " mensagem" : " mensagens") + ')</summary><div class="conv-thread">' +
+        msgs.map((m) => {
+          const mine = ["assistant", "agent", "bot", "agente"].includes(m.role);
+          return '<div class="conv-msg ' + (mine ? "agent" : "client") + '"><span>' + (mine ? "Agente" : "Cliente") + "</span><p>" + esc(m.text) + "</p></div>";
+        }).join("") + "</div></details>" : "") +
+      '<div class="row mt">' +
+      (phone ? '<a class="btn btn-sm btn-rose" href="' + waLink(phone, "Olá! Vi sua pergunta no nosso link e já te respondo: " + firstQuestion) + '" target="_blank" rel="noopener">Responder no WhatsApp</a>' : "") +
+      (firstQuestion ? '<button class="btn btn-sm" data-action="copy-text" data-text="' + esc(firstQuestion) + '">Copiar pergunta</button>' : "") +
+      "</div></div></article>";
+  };
+  page.innerHTML = pageHead("Conversas do agente", "O que perguntaram no link público — e o que ficou sem resposta",
+    '<button class="btn" data-action="retry">Atualizar</button>') +
+    '<div class="kpi-grid mb">' +
+    '<div class="kpi"><div class="label">Conversas</div><div class="value">' + conversations.length + '</div><div class="sub">registradas pelo agente</div></div>' +
+    '<div class="kpi"><div class="label">Sem resposta</div><div class="value">' + unanswered.length + '</div><div class="sub">precisam da sua atenção</div></div>' +
+    '<div class="kpi"><div class="label">Respondidas</div><div class="value">' + answered.length + '</div><div class="sub">pelo agente 24h</div></div></div>' +
+    (loadError && !data ? '<div class="alert info">O registro de conversas ainda não está disponível nesta conta. Assim que o agente receber perguntas no link público, elas aparecem aqui — inclusive as que ele não souber responder.</div>' : "") +
+    '<section class="section"><h2>Perguntas sem resposta</h2>' +
+    (unanswered.length ? '<div class="list">' + unanswered.map(convHtml).join("") + "</div>"
+      : emptyHtml("✓", "Nenhuma pergunta sem resposta", "O agente está dando conta das dúvidas do link público.")) + "</section>" +
+    '<section class="section"><h2>Todas as conversas</h2>' +
+    (conversations.length ? '<div class="list">' + conversations.map(convHtml).join("") + "</div>"
+      : emptyHtml("◐", "Nenhuma conversa ainda", "Compartilhe seu link público: quando alguém perguntar ao agente, a conversa aparece aqui.")) + "</section>";
 }
 
 function cardSectionHtml() {
@@ -1395,7 +2073,26 @@ async function pageSettings(page) {
   });
 }
 
-/* ---------------- Página pública de agendamento ---------------- */
+/* ---------------- Página pública: catálogo + agendamento + agente ---------------- */
+function publicAgentEnabled(data) {
+  const salon = (data && data.salon) || {};
+  if (data && data.agentEnabled === false) return false;
+  if (salon.agentEnabled === false) return false;
+  if (data && data.agent && data.agent.enabled === false) return false;
+  if (data && (data.agentEnabled === true || (data.agent && data.agent.enabled === true))) return true;
+  const sub = (data && data.subscription) || salon.subscription || null;
+  const featSource = (data && data.features) || salon.features || (sub && sub.features);
+  if (featSource) {
+    const feats = featuresFrom({ features: featSource });
+    if (feats) {
+      for (const k of ["agente_24h", "agente", "agent", "agente24h", "chat_agente", "atendimento_24h", "ai_agent"])
+        if (k in feats) return !!feats[k];
+    }
+  }
+  const planId = String((data && data.planId) || salon.planId || subscriptionPlanId(sub) || "").toLowerCase();
+  if (PLAN_ORDER[planId]) return PLAN_ORDER[planId] >= 2;
+  return false; // sem confirmação de plano superior, não promete agente
+}
 async function renderPublic(slug) {
   appEl().innerHTML = '<main class="public-wrap" id="conteudo">' + loadingHtml("Carregando o salão…") + "</main>";
   let data;
@@ -1420,13 +2117,19 @@ async function renderPublic(slug) {
   }
   state.pub = {
     slug, salon: data.salon || {}, services: pickList(data.services, ["services"]),
+    products: pickList(data.products, ["products"]),
     professionals: pickList(data.professionals, ["professionals"]),
+    agentEnabled: publicAgentEnabled(data),
+    agentEndpoint: (data.agent && typeof data.agent.endpoint === "string" && data.agent.endpoint.startsWith("/api/public/"))
+      ? data.agent.endpoint : "/api/public/" + encodeURIComponent(slug) + "/agent",
+    catalogView: "servicos",
     step: 1, serviceId: null, professionalId: "", date: todayISO(), startMin: null, slotProfessionalId: null, result: null,
+    chat: { open: false, messages: [], conversationId: null, sending: false },
   };
   drawPublic();
 }
 function publicHero() {
-  const s = state.pub.salon;
+  const p = state.pub, s = p.salon;
   const insta = s.instagram ? String(s.instagram).replace(/^@/, "") : "";
   document.title = (s.name || "Salão") + " — agende seu horário online";
   return '<header class="public-hero">' + logoHtml(s) +
@@ -1436,7 +2139,88 @@ function publicHero() {
     (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "") +
     (insta ? '<a class="badge" href="https://instagram.com/' + esc(insta) + '" target="_blank" rel="noopener">@' + esc(insta) + "</a>" : "") +
     (s.whatsapp ? '<a class="badge" href="' + waLink(s.whatsapp, "Olá! Vim pelo link de agendamento.") + '" target="_blank" rel="noopener">WhatsApp do salão</a>' : "") +
+    (p.agentEnabled ? '<span class="badge agent-badge">◐ Atendimento 24h disponível</span>' : "") +
     "</div></header>";
+}
+function publicProductsHtml() {
+  const p = state.pub;
+  const products = p.products.filter((x) => x.active !== false);
+  if (!products.length) return emptyHtml("✿", "Nenhum produto no catálogo no momento", "Veja os serviços ou fale com o salão pelo WhatsApp.");
+  const byCat = {};
+  products.forEach((x) => { const k = x.category || "Produtos"; (byCat[k] = byCat[k] || []).push(x); });
+  return Object.keys(byCat).sort().map((cat) =>
+    '<h3 class="mt">' + esc(cat) + '</h3><div class="product-grid">' + byCat[cat].map((x) => {
+      const stock = x.stockQty != null ? x.stockQty : x.stock != null ? x.stock : x.quantity;
+      const out = stock != null && Number(stock) <= 0;
+      const wa = p.salon.whatsapp ? waLink(p.salon.whatsapp, "Olá! Tenho interesse no produto " + x.name + " (" + money(x.priceCents) + ") que vi no catálogo.") : "";
+      return '<article class="product-card"><div class="row between"><strong>' + esc(x.name) + "</strong>" +
+        (out ? '<span class="badge warn">Sem estoque</span>' : stock != null ? '<span class="badge ok">Em estoque</span>' : "") + "</div>" +
+        (x.description ? '<p class="small muted">' + esc(x.description) + "</p>" : "") +
+        '<div class="row between mt"><strong class="catalog-price">' + money(x.priceCents) + "</strong>" +
+        (wa ? '<a class="btn btn-sm ' + (out ? "" : "btn-rose") + '" href="' + wa + '" target="_blank" rel="noopener">' + (out ? "Perguntar no WhatsApp" : "Reservar no WhatsApp") + "</a>" : "") +
+        "</div></article>";
+    }).join("") + "</div>").join("");
+}
+function agentChatHtml() {
+  const p = state.pub;
+  if (!p.agentEnabled) return "";
+  const chat = p.chat;
+  const salonName = p.salon.name || "o salão";
+  const suggestions = ["Quais serviços vocês têm?", "Quanto custa?", "Vocês têm horário hoje?", "Onde vocês ficam?"];
+  if (!chat.open) {
+    return '<button class="agent-fab" data-action="agent-open" aria-expanded="false" aria-controls="agent-panel">' +
+      '<span class="agent-fab-ic" aria-hidden="true">◐</span><span><strong>Pergunte ao salão</strong><small>Atendimento 24h</small></span></button>';
+  }
+  return '<section class="agent-panel" id="agent-panel" role="dialog" aria-label="Atendimento 24h de ' + esc(salonName) + '">' +
+    '<header class="agent-head">' + logoHtml(p.salon, "sm") +
+    '<div class="grow"><strong>' + esc(salonName) + '</strong><span><i class="online-dot" aria-hidden="true"></i> Agente de atendimento · 24h</span></div>' +
+    '<button class="icon-btn" data-action="agent-close" aria-label="Fechar atendimento">✕</button></header>' +
+    '<div class="agent-messages" id="agent-messages" aria-live="polite">' +
+    '<div class="agent-msg agent"><p>Olá! Sou o agente de atendimento do ' + esc(salonName) + ". Posso ajudar com serviços, produtos, preços e horários. O que você quer saber?</p></div>" +
+    chat.messages.map((m) => '<div class="agent-msg ' + (m.role === "user" ? "user" : "agent") + '"><p>' + esc(m.text) + "</p></div>").join("") +
+    (chat.sending ? '<div class="agent-msg agent typing"><p><span class="spinner" aria-hidden="true"></span> Respondendo…</p></div>' : "") +
+    "</div>" +
+    '<div class="agent-suggestions" aria-label="Perguntas rápidas">' +
+    suggestions.map((s) => '<button type="button" class="chip" data-action="agent-suggestion" data-text="' + esc(s) + '">' + esc(s) + "</button>").join("") + "</div>" +
+    '<form id="form-agent" class="agent-form">' +
+    '<label class="sr-only" for="agent-input">Sua pergunta</label>' +
+    '<input class="input" id="agent-input" name="message" maxlength="500" autocomplete="off" placeholder="Digite sua pergunta…" ' + (chat.sending ? "disabled" : "") + ">" +
+    '<button class="btn btn-rose" type="submit" ' + (chat.sending ? "disabled" : "") + ">Enviar</button></form>" +
+    '<p class="agent-note">Respostas automáticas com base no catálogo do salão. Para falar com uma pessoa, use o WhatsApp do salão.</p></section>';
+}
+function scrollAgentToEnd() {
+  const box = $("#agent-messages");
+  if (box) box.scrollTop = box.scrollHeight;
+}
+async function sendAgentMessage(text) {
+  const p = state.pub;
+  const message = String(text || "").trim();
+  if (!message || p.chat.sending) return;
+  p.chat.messages.push({ role: "user", text: message });
+  p.chat.sending = true;
+  drawPublic(); scrollAgentToEnd();
+  try {
+    const body = { message };
+    if (p.chat.conversationId) body.conversationId = p.chat.conversationId;
+    const data = await api(p.agentEndpoint || ("/api/public/" + encodeURIComponent(p.slug) + "/agent"), { method: "POST", noAuthRedirect: true, body });
+    const reply = data.reply || data.message || data.text || data.answer || (data.agent && data.agent.reply) || "";
+    if (data.conversationId || data.conversation_id) p.chat.conversationId = data.conversationId || data.conversation_id;
+    p.chat.messages.push({
+      role: "agent",
+      text: reply || "Recebi sua pergunta e registrei para o salão responder. Se for urgente, chama a gente no WhatsApp.",
+    });
+  } catch (e) {
+    const wa = p.salon.whatsapp ? " Você pode falar direto com o salão no WhatsApp: " + p.salon.whatsapp + "." : "";
+    p.chat.messages.push({
+      role: "agent",
+      text: "Não consegui responder agora — o atendimento automático está indisponível neste momento." + wa + " Você também pode agendar pelo passo a passo desta página.",
+    });
+  } finally {
+    p.chat.sending = false;
+    drawPublic(); scrollAgentToEnd();
+    const inputEl = $("#agent-input");
+    if (inputEl) inputEl.focus();
+  }
 }
 function drawPublic() {
   const p = state.pub;
@@ -1448,12 +2232,20 @@ function drawPublic() {
   if (p.step === 1) {
     const byCat = {};
     p.services.filter((s) => s.active !== false).forEach((s) => { const k = s.category || "Serviços"; (byCat[k] = byCat[k] || []).push(s); });
-    body = "<h2>1. Escolha o serviço</h2>" + (p.services.length
-      ? Object.keys(byCat).sort().map((cat) => '<h3 class="mt">' + esc(cat) + '</h3><div class="pick">' + byCat[cat].map((s) =>
-          '<button class="pick-btn" data-action="pub-service" data-id="' + s.id + '" aria-pressed="' + (String(p.serviceId) === String(s.id)) + '">' +
-          '<span class="main"><span class="title">' + esc(s.name) + '</span><br><span class="meta">' + s.durationMin + " min</span></span>" +
-          "<strong>" + money(s.priceCents) + "</strong></button>").join("") + "</div>").join("")
-      : emptyHtml("✂", "Nenhum serviço disponível no momento", "Fale com o salão pelo WhatsApp."));
+    const hasProducts = p.products.some((x) => x.active !== false);
+    body = "<h2>Catálogo do salão</h2>" +
+      (hasProducts ? '<div class="seg mb" role="group" aria-label="Catálogo">' +
+        [["servicos", "Serviços"], ["produtos", "Produtos"]].map(([v, label]) =>
+          '<button data-action="pub-catalog" data-view="' + v + '" aria-pressed="' + (p.catalogView === v) + '">' + label + "</button>").join("") + "</div>" : "") +
+      (p.catalogView === "produtos" && hasProducts
+        ? publicProductsHtml() + '<div class="row mt"><button class="btn btn-rose" data-action="pub-catalog" data-view="servicos">Ver serviços e agendar</button></div>'
+        : "<h3>1. Escolha o serviço</h3>" + (p.services.length
+          ? Object.keys(byCat).sort().map((cat) => '<h3 class="mt catalog-cat">' + esc(cat) + '</h3><div class="pick">' + byCat[cat].map((s) =>
+              '<button class="pick-btn" data-action="pub-service" data-id="' + s.id + '" aria-pressed="' + (String(p.serviceId) === String(s.id)) + '">' +
+              '<span class="main"><span class="title">' + esc(s.name) + '</span><br><span class="meta">' + s.durationMin + " min" +
+              (s.description ? " · " + esc(s.description) : "") + "</span></span>" +
+              "<strong>" + money(s.priceCents) + "</strong></button>").join("") + "</div>").join("")
+          : emptyHtml("✂", "Nenhum serviço disponível no momento", "Fale com o salão pelo WhatsApp.")));
   } else if (p.step === 2) {
     const eligible = p.professionals.filter((x) => x.active !== false &&
       (!service || !service.professionalIds || !service.professionalIds.length || service.professionalIds.map(String).includes(String(x.id))));
@@ -1503,11 +2295,20 @@ function drawPublic() {
       '<button class="btn btn-block" data-action="pub-again">Fazer outro agendamento</button></div>';
   }
   appEl().innerHTML = '<main class="public-wrap" id="conteudo">' + publicHero() + (p.step <= 4 ? stepsBar : "") + body +
-    '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p></main>';
+    '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p></main>' +
+    agentChatHtml();
   if (p.step === 3) {
     $("#pub-date").addEventListener("change", (e) => { p.date = e.target.value || todayISO(); p.startMin = null; loadPublicSlots(); });
     loadPublicSlots();
   }
+  const agentForm = $("#form-agent");
+  if (agentForm) agentForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const value = $("#agent-input").value;
+    $("#agent-input").value = "";
+    sendAgentMessage(value);
+  });
+  scrollAgentToEnd();
 }
 async function loadPublicSlots() {
   const p = state.pub, box = $("#pub-slots");
@@ -1530,13 +2331,29 @@ document.addEventListener("click", async (ev) => {
   if (!el) return;
   const action = el.dataset.action, id = el.dataset.id;
   try {
-    if (action === "goto-login") renderAuth("login");
+    if (action === "menu-toggle") toggleMenu(el);
+    else if (action === "menu-close") closeMenu();
+    else if (action === "menu-overlay") closeMenu();
+    else if (action === "plan-select") selectSalesPlan(el.dataset.plan, true);
+    else if (action === "plan-pick") selectSalesPlan(el.dataset.plan, false);
+    else if (action === "pending-plan") { salesDraft.planId = el.dataset.plan; renderPending(); }
+    else if (action === "checkout-plan") await startCheckout(el, el.dataset.plan, el.dataset.type || undefined);
+    else if (action === "catalog-view") { state.catalogView = el.dataset.view; renderPage(); }
+    else if (action === "product-new") openProductModal(null);
+    else if (action === "product-edit") openProductModal(productById(id));
+    else if (action === "msg-flow") { state.tab = "mensagens"; state.msgPreset = { type: el.dataset.type }; renderApp(); }
+    else if (action === "copy-text") await copyText(el.dataset.text || "", "Copiado!");
+    else if (action === "agent-open") { state.pub.chat.open = true; drawPublic(); const i = $("#agent-input"); if (i) i.focus(); }
+    else if (action === "agent-close") { state.pub.chat.open = false; drawPublic(); const f = $(".agent-fab"); if (f) f.focus(); }
+    else if (action === "agent-suggestion") await sendAgentMessage(el.dataset.text || "");
+    else if (action === "pub-catalog") { state.pub.catalogView = el.dataset.view; drawPublic(); }
+    else if (action === "goto-login") renderAuth("login");
     else if (action === "login-with-email") {
       renderAuth("login", "Entre com a conta que você já tem para ativar ou renovar sua agenda.", el.dataset.email || "");
       const pw = $('#form-login input[name="password"]'); if (pw) setTimeout(() => pw.focus(), 30);
     }
     else if (action === "goto-sales") renderSales();
-    else if (action === "checkout") await startCheckout(el);
+    else if (action === "checkout") await startCheckout(el, el.dataset.plan || undefined, el.dataset.type || undefined);
     else if (action === "return-check") { if (window.__returnCheck) window.__returnCheck(); }
     else if (action === "goto-panel") {
       try {
@@ -1550,11 +2367,12 @@ document.addEventListener("click", async (ev) => {
     else if (action === "modal-close") closeModal();
     else if (action === "modal-back") { if (ev.target === el) closeModal(); }
     else if (action === "auth") renderAuth(el.dataset.mode);
-    else if (action === "tab") { closeModal(); state.tab = el.dataset.tab; renderApp(); window.scrollTo(0, 0); }
+    else if (action === "tab") { closeMenu({ returnFocus: false }); closeModal(); state.tab = el.dataset.tab; renderApp(); window.scrollTo(0, 0); }
     else if (action === "retry") renderPage();
     else if (action === "logout") {
       try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch (e) { /* sai mesmo assim */ }
-      state.user = null; state.salon = null; state.subscription = null; state.services = []; state.professionals = []; state.clients = [];
+      state.user = null; state.salon = null; state.subscription = null; state.services = []; state.products = []; state.professionals = []; state.clients = []; state.menuOpen = false;
+      document.body.classList.remove("menu-open");
       cardDataCache = null;
       renderAuth("login", "Você saiu. Até logo! ✿");
     }
@@ -1601,7 +2419,7 @@ document.addEventListener("click", async (ev) => {
     else if (action === "prof-new") openProfessionalModal(null);
     else if (action === "prof-edit") openProfessionalModal(profById(id));
     else if (action === "msg-appt" || action === "msg-client") {
-      closeModal(); state.tab = "mensagens";
+      closeMenu({ returnFocus: false }); closeModal(); state.tab = "mensagens";
       state.msgPreset = action === "msg-appt"
         ? { type: el.dataset.type || "confirmacao", appointmentId: id }
         : { type: el.dataset.type || "retorno", clientId: id };
@@ -1637,12 +2455,12 @@ document.addEventListener("submit", async (ev) => {
       toast("Bem-vinda! ✿", "ok");
     } else if (form.id === "form-sales-register") {
       const data = await api("/api/auth/register", { method: "POST", noAuthRedirect: true, body: {
-        salonName: d.salonName, slug: d.slug ? slugify(d.slug) : undefined, name: d.name,
+        planId: d.planId || salesDraft.planId, salonName: d.salonName, slug: d.slug ? slugify(d.slug) : undefined, name: d.name,
         email: d.email, password: d.password, whatsapp: d.whatsapp || undefined,
         address: d.address || undefined, instagram: d.instagram || undefined,
         logoDataUrl: salesDraft.logoDataUrl || undefined } });
       state.user = data.user; state.salon = data.salon; state.subscription = data.subscription;
-      const goCheckout = () => { renderPending(); startCheckout($('[data-action="checkout"]')); };
+      const goCheckout = () => { renderPending(); startCheckout($('[data-action="checkout"]'), d.planId || salesDraft.planId, "activation"); };
       if (data.recoveryCodes && data.recoveryCodes.length) {
         renderPending();
         showRecoveryCodes(data.recoveryCodes, goCheckout);
@@ -1693,6 +2511,28 @@ document.addEventListener("submit", async (ev) => {
   }
 });
 
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeModal(); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") {
+    if (state.menuOpen) { closeMenu(); return; }
+    if (state.pub && state.pub.chat && state.pub.chat.open) { state.pub.chat.open = false; drawPublic(); return; }
+    closeModal();
+    return;
+  }
+  if (ev.key === "Tab" && state.menuOpen) {
+    const drawer = $("#app-drawer");
+    if (!drawer) return;
+    const focusables = $$("button, a[href], input, select, textarea, [tabindex]:not([tabindex='-1'])", drawer)
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  }
+});
+document.addEventListener("click", (ev) => {
+  if (!state.menuOpen) return;
+  const drawer = $("#app-drawer"), toggle = $("#menu-toggle");
+  if (drawer && !drawer.contains(ev.target) && toggle && !toggle.contains(ev.target)) closeMenu({ returnFocus: false });
+});
 
 boot();
