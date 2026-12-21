@@ -46,6 +46,7 @@ const DEFAULT_PLANS = [
       "Agenda online sem conflito de horários",
       "Link público + cartão com QR Code",
       "Catálogo completo de serviços e produtos",
+      "Foto de capa e cores do salão no link público e no cartão",
       "Clientes, equipe, comissões e financeiro",
       "Mensagens de WhatsApp prontas, com prévia",
     ],
@@ -78,6 +79,7 @@ const DEFAULT_PLANS = [
 const PLAN_ORDER = { basico: 1, empresarial: 2, enterprise: 3 };
 const FEATURE_CATALOG = [
   { key: "agenda", label: "Agenda online e link público", desc: "Clientes agendam sozinhas, sem conflito de horário.", minRank: 1, aliases: ["agenda_online", "link_publico", "booking"] },
+  { key: "identidade", label: "Foto de capa e cores personalizadas", desc: "Identidade visual do salão no link público, catálogo, agente e cartão.", minRank: 1, aliases: ["identidade_visual", "capa", "cores", "tema", "theme"] },
   { key: "catalogo", label: "Catálogo de serviços e produtos", desc: "Vitrine completa no painel e na página pública.", minRank: 1, aliases: ["catalogo_completo", "catalogocompleto", "servicos", "produtos", "products"] },
   { key: "financeiro", label: "Financeiro e comissões", desc: "Recebimentos, a receber, descontos, gorjetas e comissão.", minRank: 1, aliases: ["finance", "comissoes"] },
   { key: "whatsapp", label: "Automação de WhatsApp com prévia", desc: "Templates, fluxos e lembretes prontos — você confere e envia.", minRank: 1, aliases: ["whatsapp_automation", "automacaowhatsapp", "automacao_whatsapp", "mensagens", "lembretes"] },
@@ -456,11 +458,14 @@ function logoHtml(salon, cls) {
   if (logo) return '<img class="salon-logo ' + (cls || "") + '" src="' + logo + '" alt="Logo de ' + esc((salon && salon.name) || "salão") + '">';
   return '<div class="logo-mark ' + (cls === "sm" ? "sm" : "") + '" aria-hidden="true">' + esc(initials((salon && salon.name) || "S").slice(0, 1)) + "</div>";
 }
-// Redimensiona/comprime no navegador: lado máximo 512px, alvo <= 280 KB.
-async function processLogoFile(file) {
+// Redimensiona/comprime no navegador. Logo: lado máximo 512px.
+// Capa: recorte central 16:9 até 1600x900, JPEG mirando <= 600 KB.
+async function processImageFile(file, opts) {
+  opts = opts || {};
+  const label = opts.label || "Imagem";
   if (!file) return "";
   if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error("Envie uma imagem PNG, JPG ou WebP.");
-  if (file.size > 8 * 1024 * 1024) throw new Error("Imagem muito grande (máximo 8 MB antes de comprimir).");
+  if (file.size > 12 * 1024 * 1024) throw new Error("Imagem muito grande (máximo 12 MB antes de comprimir).");
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => {
@@ -469,19 +474,36 @@ async function processLogoFile(file) {
       i.onerror = () => reject(new Error("Não consegui ler essa imagem."));
       i.src = url;
     });
-    const scale = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight));
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-    let dataUrl = canvas.toDataURL("image/png");
-    if (dataUrl.length > 380000) dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-    if (dataUrl.length > 380000) dataUrl = canvas.toDataURL("image/jpeg", 0.65);
-    if (dataUrl.length > 420000) throw new Error("Logo ainda muito grande depois de comprimir. Tente uma imagem mais simples.");
+    const ctx = canvas.getContext("2d");
+    if (opts.cropRatio) {
+      const ratio = opts.cropRatio;
+      let sw = img.naturalWidth, sh = Math.round(sw / ratio);
+      if (sh > img.naturalHeight) { sh = img.naturalHeight; sw = Math.round(sh * ratio); }
+      const sx = Math.round((img.naturalWidth - sw) / 2), sy = Math.round((img.naturalHeight - sh) / 2);
+      const scale = Math.min(1, (opts.maxW || 1600) / sw);
+      canvas.width = Math.max(1, Math.round(sw * scale));
+      canvas.height = Math.max(1, Math.round(sh * scale));
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    } else {
+      const scale = Math.min(1, (opts.maxSide || 512) / Math.max(img.naturalWidth, img.naturalHeight));
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    }
+    const limit = opts.limitChars || 420000;
+    let dataUrl = opts.jpegOnly ? "" : canvas.toDataURL("image/png");
+    if (!dataUrl || dataUrl.length > limit * 0.9) dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    if (dataUrl.length > limit * 0.9) dataUrl = canvas.toDataURL("image/jpeg", 0.7);
+    if (dataUrl.length > limit * 0.9) dataUrl = canvas.toDataURL("image/jpeg", 0.55);
+    if (dataUrl.length > limit) throw new Error(label + " ainda muito grande depois de comprimir. Tente uma imagem mais simples.");
     return dataUrl;
   } finally { URL.revokeObjectURL(url); }
 }
-function wireLogoInput(inputId, previewId, store) {
+const processLogoFile = (file) => processImageFile(file, { label: "Logo", maxSide: 512, limitChars: 420000 });
+const processCoverFile = (file) => processImageFile(file, { label: "Foto de capa", cropRatio: 16 / 9, maxW: 1600, jpegOnly: true, limitChars: 820000 });
+function wireLogoInput(inputId, previewId, store, onChange) {
   const inputEl = document.getElementById(inputId);
   if (!inputEl) return;
   inputEl.addEventListener("change", async () => {
@@ -492,12 +514,228 @@ function wireLogoInput(inputId, previewId, store) {
       const prev = document.getElementById(previewId);
       if (prev) prev.innerHTML = '<img class="salon-logo lg" src="' + store.logoDataUrl + '" alt="Prévia da logo">';
       toast("Logo pronta! Ela entra no painel, na página pública e no cartão.", "ok");
+      if (onChange) onChange();
     } catch (e) { errToast(e); inputEl.value = ""; }
   });
 }
 
+/* ---------------- Identidade visual: capa + cores ---------------- */
+const THEME_PALETTES = [
+  { id: "ameixa", label: "Ameixa & dourado", primary: "#33182a", accent: "#b0445c", background: "#faf6f1", text: "#2b1d24" },
+  { id: "rosa", label: "Rosa suave", primary: "#7a2340", accent: "#c94f72", background: "#fff7f8", text: "#3a1a26" },
+  { id: "preto-dourado", label: "Preto & dourado", primary: "#17130f", accent: "#a9762f", background: "#faf7f0", text: "#241d14" },
+  { id: "verde", label: "Verde spa", primary: "#173f32", accent: "#2e7d5b", background: "#f4f8f4", text: "#1c2b23" },
+  { id: "azul", label: "Azul sereno", primary: "#1d3557", accent: "#3a7ca5", background: "#f4f7fb", text: "#1b2635" },
+  { id: "terracota", label: "Terracota", primary: "#5c2e1e", accent: "#c05f33", background: "#fbf5ef", text: "#33201a" },
+];
+const DEFAULT_THEME = { paletteId: "ameixa", primary: "#33182a", accent: "#b0445c", background: "#faf6f1", text: "#2b1d24" };
+function normHexClient(value) {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(value || "").trim());
+  if (!m) return "";
+  const h = m[1].length === 3 ? m[1].split("").map((c) => c + c).join("") : m[1];
+  return ("#" + h).toLowerCase();
+}
+const hexRgb = (hex) => { const h = normHexClient(hex) || "#000000"; return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); };
+const rgbHex = (rgb) => "#" + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+function mixHex(a, b, t) { const A = hexRgb(a), B = hexRgb(b); return rgbHex(A.map((v, i) => v + (B[i] - v) * t)); }
+function luminance(hex) {
+  const c = hexRgb(hex).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+function contrastRatio(a, b) {
+  const la = luminance(a), lb = luminance(b);
+  return Math.round(((Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)) * 100) / 100;
+}
+const bestOnColor = (bg) => contrastRatio("#ffffff", bg) >= contrastRatio("#1a1216", bg) ? "#ffffff" : "#1a1216";
+function themeOf(source) {
+  const raw = (source && source.theme) || source || {};
+  const t = Object.assign({}, DEFAULT_THEME, raw);
+  for (const k of ["primary", "accent", "background", "text"]) t[k] = normHexClient(t[k]) || DEFAULT_THEME[k];
+  if (contrastRatio(t.text, t.background) < 4.5) return Object.assign({}, DEFAULT_THEME);
+  if (!THEME_PALETTES.some((x) => x.id === t.paletteId)) t.paletteId = "custom";
+  t.onPrimary = normHexClient(raw.onPrimary) || bestOnColor(t.primary);
+  t.onAccent = normHexClient(raw.onAccent) || bestOnColor(t.accent);
+  return t;
+}
+function validateThemeClient(theme) {
+  const t = themeOf(theme);
+  for (const k of ["primary", "accent", "background", "text"]) {
+    if (!normHexClient(theme && theme[k])) throw new Error("Confira as cores: use códigos como #b0445c.");
+  }
+  const textRatio = contrastRatio(t.text, t.background);
+  if (textRatio < 4.5) throw new Error("A cor do texto fica difícil de ler sobre esse fundo (contraste " + String(textRatio).replace(".", ",") + ":1; mínimo 4,5:1). Escureça o texto ou clareie o fundo.");
+  for (const [k, label] of [["primary", "principal"], ["accent", "de destaque"]]) {
+    const ratio = contrastRatio(t[k], t.background);
+    if (ratio < 3) throw new Error("A cor " + label + " fica apagada sobre esse fundo (contraste " + String(ratio).replace(".", ",") + ":1; mínimo 3:1).");
+  }
+  return { paletteId: t.paletteId, primary: t.primary, accent: t.accent, background: t.background, text: t.text };
+}
+// Variáveis CSS do tema, aplicadas só no escopo público/cartão/prévia
+// (o painel continua com a identidade padrão, sem quebrar).
+function themeStyle(source) {
+  const t = themeOf(source);
+  const darkBg = luminance(t.background) < 0.18;
+  const vars = {
+    "--bg": t.background,
+    "--surface": darkBg ? mixHex(t.background, "#ffffff", 0.08) : mixHex(t.background, "#ffffff", 0.72),
+    "--surface-2": mixHex(t.background, t.primary, 0.09),
+    "--surface-3": mixHex(t.background, t.accent, 0.06),
+    "--plum": t.primary, "--plum-2": mixHex(t.primary, t.accent, 0.38), "--plum-3": mixHex(t.primary, t.accent, 0.68),
+    "--rose": t.accent, "--rose-dark": mixHex(t.accent, "#000000", 0.24),
+    "--rose-soft": mixHex(t.background, t.accent, 0.15), "--rose-line": mixHex(t.background, t.accent, 0.38),
+    "--gold": mixHex(t.accent, "#000000", 0.18), "--gold-2": mixHex(t.accent, "#ffffff", 0.38),
+    "--gold-soft": mixHex(t.background, t.accent, 0.18),
+    "--ink": t.text, "--muted": mixHex(t.text, t.background, 0.34),
+    "--line": mixHex(t.background, t.text, 0.17), "--line-strong": mixHex(t.background, t.text, 0.3),
+    "--on-primary": t.onPrimary, "--on-accent": t.onAccent,
+  };
+  return Object.keys(vars).map((k) => k + ":" + vars[k]).join(";");
+}
+const salonCover = (salon) => (salon && salon.coverDataUrl) || "";
+function coverPreviewHtml(cover, name) {
+  return cover
+    ? '<img class="cover-preview-img" src="' + cover + '" alt="Prévia da foto de capa de ' + esc(name || "salão") + '">'
+    : '<div class="cover-preview-empty" aria-hidden="true"><span>Foto de capa</span><small>Horizontal, aparece no topo do seu link</small></div>';
+}
+function identityPreviewHtml(draft, name, logo) {
+  const t = themeOf(draft.theme);
+  const salonLike = { name: name || "Seu salão", logoDataUrl: logo || "" };
+  return '<div class="identity-preview" style="' + themeStyle(t) + '">' +
+    '<div class="identity-hero' + (draft.coverDataUrl ? " has-cover" : "") + '">' +
+    (draft.coverDataUrl ? '<img class="cover-img" src="' + draft.coverDataUrl + '" alt="">' : "") +
+    '<div class="cover-shade" aria-hidden="true"></div><div class="identity-hero-content">' +
+    logoHtml(salonLike) + "<strong>" + esc(salonLike.name) + "</strong><span>Agende seu horário online</span>" +
+    '<span class="identity-cta">Escolher horário</span></div></div>' +
+    '<div class="identity-body"><span class="identity-chip">Corte + escova</span><strong class="identity-price">R$ 80,00</strong></div></div>';
+}
+const THEME_FIELDS = [
+  ["primary", "Cor principal", "Topo da página e botões principais"],
+  ["accent", "Cor de destaque", "Botões de agendar e detalhes"],
+  ["background", "Cor de fundo", "Fundo da página pública"],
+  ["text", "Cor do texto", "Texto sobre o fundo"],
+];
+function identityEditorHtml(prefix, draft, name, logo) {
+  const t = themeOf(draft.theme);
+  return '<div class="identity-editor" id="' + prefix + '-identity">' +
+    '<div class="field"><label for="' + prefix + '-cover">Foto de capa do salão</label>' +
+    '<div id="' + prefix + '-cover-preview">' + coverPreviewHtml(draft.coverDataUrl, name) + "</div>" +
+    '<input class="input" type="file" id="' + prefix + '-cover" accept="image/png,image/jpeg,image/webp">' +
+    '<span class="hint">PNG, JPG ou WebP, de preferência horizontal. A gente recorta e comprime para você. Aparece no topo do link público e no cartão.</span>' +
+    '<button type="button" class="btn btn-sm btn-danger" id="' + prefix + '-cover-remove"' + (draft.coverDataUrl ? "" : " hidden") + ">Remover capa</button></div>" +
+    '<fieldset class="field palette-field"><legend>Cores do salão</legend>' +
+    '<div class="palette-grid" role="group" aria-label="Paletas prontas">' +
+    THEME_PALETTES.map((pal) =>
+      '<button type="button" class="palette-btn' + (t.paletteId === pal.id ? " selected" : "") + '" data-palette="' + pal.id + '" aria-pressed="' + (t.paletteId === pal.id) + '">' +
+      '<span class="palette-swatches" aria-hidden="true"><i style="background:' + pal.primary + '"></i><i style="background:' + pal.accent + '"></i><i style="background:' + pal.background + '"></i></span>' +
+      "<span>" + esc(pal.label) + "</span></button>").join("") +
+    '</div><span class="hint">Escolha uma paleta pronta ou ajuste as cores abaixo.</span></fieldset>' +
+    '<div class="grid2">' + THEME_FIELDS.map(([key, label, hint]) =>
+      '<div class="field"><label for="' + prefix + "-color-" + key + '">' + label + "</label>" +
+      '<div class="color-row"><input type="color" id="' + prefix + "-color-" + key + '" data-theme-color="' + key + '" value="' + t[key] + '" aria-label="' + label + '">' +
+      '<input class="input color-hex" id="' + prefix + "-hex-" + key + '" data-theme-hex="' + key + '" value="' + t[key] + '" maxlength="7" spellcheck="false" aria-label="Código da ' + label.toLowerCase() + '"></div>' +
+      '<span class="hint">' + hint + "</span></div>").join("") + "</div>" +
+    '<div id="' + prefix + '-theme-contrast" class="alert info" role="status"></div>' +
+    '<div class="row"><button type="button" class="btn btn-sm" id="' + prefix + '-theme-reset">Restaurar cores padrão</button></div>' +
+    '<div class="field mt"><label>Prévia do seu link</label><div id="' + prefix + '-identity-preview">' +
+    identityPreviewHtml(draft, name, logo) + "</div></div></div>";
+}
+function wireIdentityEditor(prefix, draft, opts) {
+  opts = opts || {};
+  const root = document.getElementById(prefix + "-identity");
+  if (!root) return draft;
+  draft.theme = themeOf(draft.theme);
+  const nameOf = () => (opts.name ? opts.name() : "") || "Seu salão";
+  const logoOf = () => (opts.logo ? opts.logo() : "") || "";
+  const refresh = () => {
+    const t = themeOf(draft.theme);
+    $$("[data-palette]", root).forEach((b) => {
+      const on = b.dataset.palette === t.paletteId;
+      b.classList.toggle("selected", on); b.setAttribute("aria-pressed", String(on));
+    });
+    THEME_FIELDS.forEach(([key]) => {
+      const color = document.getElementById(prefix + "-color-" + key);
+      const hex = document.getElementById(prefix + "-hex-" + key);
+      if (color && document.activeElement !== color) color.value = t[key];
+      if (hex && document.activeElement !== hex) hex.value = t[key];
+    });
+    const prev = document.getElementById(prefix + "-identity-preview");
+    if (prev) prev.innerHTML = identityPreviewHtml(draft, nameOf(), logoOf());
+    const coverPrev = document.getElementById(prefix + "-cover-preview");
+    if (coverPrev) coverPrev.innerHTML = coverPreviewHtml(draft.coverDataUrl, nameOf());
+    const remove = document.getElementById(prefix + "-cover-remove");
+    if (remove) remove.hidden = !draft.coverDataUrl;
+    const box = document.getElementById(prefix + "-theme-contrast");
+    if (box) {
+      try {
+        validateThemeClient(draft.theme);
+        box.className = "alert ok";
+        box.textContent = "Contraste aprovado: texto " + String(contrastRatio(t.text, t.background)).replace(".", ",") +
+          ":1 sobre o fundo (mínimo 4,5:1). As cores já aparecem na prévia.";
+      } catch (e) {
+        box.className = "alert bad";
+        box.textContent = e.message;
+      }
+    }
+    if (opts.onChange) opts.onChange(draft);
+  };
+  draft.refreshIdentity = refresh;
+  $$("[data-palette]", root).forEach((b) => b.addEventListener("click", () => {
+    const pal = THEME_PALETTES.find((x) => x.id === b.dataset.palette);
+    if (!pal) return;
+    draft.theme = { paletteId: pal.id, primary: pal.primary, accent: pal.accent, background: pal.background, text: pal.text };
+    draft.themeTouched = true;
+    refresh();
+  }));
+  $$("[data-theme-color]", root).forEach((inputEl) => inputEl.addEventListener("input", () => {
+    draft.theme[inputEl.dataset.themeColor] = inputEl.value;
+    draft.theme.paletteId = "custom";
+    draft.themeTouched = true;
+    refresh();
+  }));
+  $$("[data-theme-hex]", root).forEach((inputEl) => inputEl.addEventListener("input", () => {
+    const hex = normHexClient(inputEl.value);
+    if (!hex) {
+      const box = document.getElementById(prefix + "-theme-contrast");
+      if (box) { box.className = "alert bad"; box.textContent = "Código de cor incompleto: use o formato #b0445c."; }
+      return;
+    }
+    draft.theme[inputEl.dataset.themeHex] = hex;
+    draft.theme.paletteId = "custom";
+    draft.themeTouched = true;
+    refresh();
+  }));
+  const reset = document.getElementById(prefix + "-theme-reset");
+  if (reset) reset.addEventListener("click", () => {
+    draft.theme = Object.assign({}, DEFAULT_THEME);
+    draft.themeTouched = true;
+    refresh();
+    toast("Cores padrão restauradas na prévia.", "ok");
+  });
+  const coverInput = document.getElementById(prefix + "-cover");
+  if (coverInput) coverInput.addEventListener("change", async () => {
+    const file = coverInput.files && coverInput.files[0];
+    if (!file) return;
+    try {
+      draft.coverDataUrl = await processCoverFile(file);
+      draft.coverTouched = true;
+      refresh();
+      toast("Foto de capa pronta! Confira na prévia.", "ok");
+    } catch (e) { errToast(e); coverInput.value = ""; }
+  });
+  const remove = document.getElementById(prefix + "-cover-remove");
+  if (remove) remove.addEventListener("click", () => {
+    draft.coverDataUrl = "";
+    draft.coverTouched = true;
+    if (coverInput) coverInput.value = "";
+    refresh();
+    toast("Foto de capa removida da prévia.", "ok");
+  });
+  refresh();
+  return draft;
+}
+
 /* ---------------- Página de vendas + ativação paga ---------------- */
-const salesDraft = { logoDataUrl: "", planId: "basico" };
+const salesDraft = { logoDataUrl: "", coverDataUrl: "", theme: Object.assign({}, DEFAULT_THEME), planId: "basico" };
 function planCardHtml(plan, opts) {
   opts = opts || {};
   const selected = salesDraft.planId === plan.id;
@@ -595,13 +833,14 @@ function renderSales(selectedPlanId) {
     '<div class="benefits">' +
     benefit("▦", "Agenda sem conflito", "Horários por profissional, intervalos, folgas e bloqueios. Ninguém marca duas clientes no mesmo horário.") +
     benefit("✿", "Link público + cartão QR", "Compartilhe no Instagram, no WhatsApp e na recepção. A cliente agenda em menos de um minuto.") +
+    benefit("◐", "Foto de capa e suas cores", "Logo, foto de capa e paleta de cores do seu salão no link público, no catálogo, no agente e no cartão — com prévia antes de salvar.") +
     benefit("✂", "Catálogo completo", "Serviços e produtos com preço, categoria e descrição, no painel e na página pública do salão.") +
     benefit("R$", "Financeiro e comissões", "Pix, dinheiro ou cartão, sinal, desconto, gorjeta, contas a receber e comissão de cada profissional.") +
     benefit("✉", "WhatsApp organizado", "Templates, fluxos e lembretes com prévia editável. Você confere e envia — nada sai sem você ver.") +
     benefit("◐", "Agente 24h + domínio (superiores)", "Nos planos Empresarial e Enterprise, domínio próprio e um agente que responde dúvidas no link público e registra as conversas. Site oficial e SEO entram no Enterprise.") +
     "</div></section>" +
     '<section id="como-funciona" class="sales-how card"><h2>Como funciona</h2><ol class="how-list">' +
-    "<li><strong>Escolha o plano</strong> e cadastre seu salão com nome, dados e foto da logo.</li>" +
+    "<li><strong>Escolha o plano</strong> e cadastre seu salão com nome, dados, logo, foto de capa e as cores da sua marca.</li>" +
     "<li><strong>Pague a ativação</strong> no checkout seguro da InfinitePay (Pix ou cartão). Confirmou, o painel libera.</li>" +
     "<li><strong>Compartilhe seu cartão</strong> com QR Code e comece a receber agendamentos e pedidos pelo catálogo.</li>" +
     "<li><strong>Planos superiores:</strong> acompanhe a implantação de domínio (Empresarial) e de site oficial e SEO (Enterprise) na tela de Planos.</li></ol>" +
@@ -615,6 +854,7 @@ function renderSales(selectedPlanId) {
     "</div>" + selectedPlanSummaryHtml() + "</fieldset>" +
     '<div class="logo-upload"><div id="sales-logo-preview"><div class="logo-mark" aria-hidden="true">S</div></div>' +
     '<div>' + field("Foto da logo do salão", '<input class="input" type="file" id="sales-logo" accept="image/png,image/jpeg,image/webp">', "PNG, JPG ou WebP. A gente redimensiona para você.") + "</div></div>" +
+    identityEditorHtml("sales", salesDraft, "", "") +
     field("Nome do salão", input("salonName", 'required maxlength="80" placeholder="Ex.: Studio Bella" id="reg-salon" autocomplete="organization"')) +
     field("Endereço do seu link", input("slug", 'maxlength="50" placeholder="studio-bella" id="reg-slug" autocomplete="off"'), "Suas clientes agendarão em /agendar/seu-link.") +
     '<div class="grid2">' + field("Seu nome (responsável)", input("name", 'required maxlength="80" autocomplete="name"')) +
@@ -631,7 +871,12 @@ function renderSales(selectedPlanId) {
   const salonInput = $("#reg-salon"), slugInput = $("#reg-slug");
   if (salonInput && slugInput) salonInput.addEventListener("input", () => { if (!slugInput.dataset.touched) slugInput.value = slugify(salonInput.value); });
   if (slugInput) slugInput.addEventListener("input", () => { slugInput.dataset.touched = "1"; slugInput.value = slugify(slugInput.value); });
-  wireLogoInput("sales-logo", "sales-logo-preview", salesDraft);
+  wireIdentityEditor("sales", salesDraft, {
+    name: () => (salonInput && salonInput.value) || "Seu salão",
+    logo: () => salesDraft.logoDataUrl,
+  });
+  wireLogoInput("sales-logo", "sales-logo-preview", salesDraft, () => { if (salesDraft.refreshIdentity) salesDraft.refreshIdentity(); });
+  if (salonInput) salonInput.addEventListener("input", () => { if (salesDraft.refreshIdentity) salesDraft.refreshIdentity(); });
   if (!state.plansLoaded) loadPlans().then(() => { if ($("#plans-grid")) refreshSalesPlans(); });
 }
 
@@ -652,8 +897,16 @@ async function startCheckout(btn, planId, type) {
   }
 }
 
+const pendingDraft = { salonId: "", coverDataUrl: "", theme: Object.assign({}, DEFAULT_THEME), coverTouched: false, themeTouched: false };
 function renderPending(extra) {
   const s = state.salon || {};
+  if (pendingDraft.salonId !== (s.id || "")) {
+    pendingDraft.salonId = s.id || "";
+    pendingDraft.coverDataUrl = s.coverDataUrl || "";
+    pendingDraft.theme = themeOf(s.theme);
+    pendingDraft.coverTouched = false;
+    pendingDraft.themeTouched = false;
+  }
   const sub = currentSubscription() || {};
   const plan = planById(subscriptionPlanId(sub) || salesDraft.planId) || state.plans[0];
   salesDraft.planId = plan.id;
@@ -674,6 +927,7 @@ function renderPending(extra) {
     '<form id="form-pending-data" class="mt"><h2 style="font-size:20px">Completar dados do salão</h2>' +
     '<div class="logo-upload"><div id="pending-logo-preview">' + logoHtml(s) + "</div><div>" +
     field("Foto da logo", '<input class="input" type="file" id="pending-logo" accept="image/png,image/jpeg,image/webp">') + "</div></div>" +
+    identityEditorHtml("pending", pendingDraft, s.name, s.logoDataUrl) +
     '<div class="grid2">' + field("WhatsApp", input("whatsapp", 'type="tel" inputmode="tel" value="' + esc(s.whatsapp || "") + '"')) +
     field("Instagram", input("instagram", 'maxlength="60" value="' + esc(s.instagram || "") + '"')) + "</div>" +
     field("Endereço", input("address", 'maxlength="160" value="' + esc(s.address || "") + '"')) +
@@ -681,7 +935,11 @@ function renderPending(extra) {
     '<div class="auth-links"><button type="button" class="linkbtn" data-action="logout">Sair</button>' +
     '<span class="small muted">Seu link será /agendar/' + esc(s.slug || "") + "</span></div>" +
     "</section></main>";
-  wireLogoInput("pending-logo", "pending-logo-preview", salesDraft);
+  wireIdentityEditor("pending", pendingDraft, {
+    name: () => s.name || "Seu salão",
+    logo: () => salesDraft.logoDataUrl || s.logoDataUrl || "",
+  });
+  wireLogoInput("pending-logo", "pending-logo-preview", salesDraft, () => { if (pendingDraft.refreshIdentity) pendingDraft.refreshIdentity(); });
   salesDraft.logoDataUrl = "";
   if (!state.plansLoaded) loadPlans().then(() => { if ($("#form-pending-data")) renderPending(extra); });
 }
@@ -1836,8 +2094,9 @@ function cardSectionHtml() {
   const s = state.salon || {};
   const publicUrl = location.origin + "/agendar/" + (s.slug || "");
   return '<section class="section card"><h2>Cartão do seu link</h2>' +
-    '<p class="small muted">Compartilhe no Instagram, no WhatsApp e na recepção: a cliente aponta a câmera para o QR Code e agenda sozinha.</p>' +
-    '<div class="card-preview" id="card-preview">' + logoHtml(s) +
+    '<p class="small muted">Compartilhe no Instagram, no WhatsApp e na recepção: a cliente aponta a câmera para o QR Code e agenda sozinha. O cartão usa sua foto de capa e suas cores.</p>' +
+    '<div class="card-preview' + (s.coverDataUrl ? " has-cover" : "") + '" id="card-preview" style="' + themeStyle(s.theme) + '">' +
+    (s.coverDataUrl ? '<img class="card-cover" src="' + s.coverDataUrl + '" alt="">' : "") + logoHtml(s) +
     "<strong>" + esc(s.name || "Meu salão") + "</strong><span>Agende seu horário</span>" +
     '<span class="card-url">' + esc(publicUrl.replace(/^https?:\/\//, "")) + "</span></div>" +
     '<div class="copy-row mt"><input class="input" id="public-url" readonly value="' + esc(publicUrl) + '" aria-label="Link público">' +
@@ -1883,14 +2142,30 @@ async function generateCardPng() {
   const canvas = document.createElement("canvas");
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext("2d");
+  const theme = themeOf(salon.theme);
   const grad = ctx.createLinearGradient(0, 0, W, H);
-  grad.addColorStop(0, "#3b1f2e"); grad.addColorStop(0.6, "#5a3348"); grad.addColorStop(1, "#7a4358");
+  grad.addColorStop(0, theme.primary); grad.addColorStop(0.6, mixHex(theme.primary, theme.accent, 0.45)); grad.addColorStop(1, mixHex(theme.primary, theme.accent, 0.75));
   ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = "#e8c39a"; ctx.lineWidth = 6;
+  const hasCover = Boolean(salon.coverDataUrl);
+  if (hasCover) {
+    try {
+      const coverImg = await loadImage(salon.coverDataUrl);
+      const bannerH = 400;
+      const scale = Math.max(W / coverImg.naturalWidth, bannerH / coverImg.naturalHeight);
+      const w = coverImg.naturalWidth * scale, h = coverImg.naturalHeight * scale;
+      ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, bannerH); ctx.clip();
+      ctx.drawImage(coverImg, (W - w) / 2, (bannerH - h) / 2, w, h);
+      const shade = ctx.createLinearGradient(0, 0, 0, bannerH);
+      shade.addColorStop(0, "rgba(0,0,0,0.08)"); shade.addColorStop(1, "rgba(0,0,0,0.42)");
+      ctx.fillStyle = shade; ctx.fillRect(0, 0, W, bannerH);
+      ctx.restore();
+    } catch (e) { /* sem capa legível, segue só com as cores */ }
+  }
+  ctx.strokeStyle = mixHex(theme.accent, "#ffffff", 0.38); ctx.lineWidth = 6;
   ctx.strokeRect(36, 36, W - 72, H - 72);
   ctx.textAlign = "center";
-  // Logo circular ou inicial
-  const cx = W / 2, cy = 250, r = 130;
+  // Logo circular ou inicial (sobre a capa, quando houver)
+  const cx = W / 2, cy = hasCover ? 400 : 250, r = hasCover ? 108 : 130;
   ctx.save();
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.closePath(); ctx.clip();
   if (salon.logoDataUrl) {
@@ -1899,24 +2174,24 @@ async function generateCardPng() {
     const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
     ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
   } else {
-    ctx.fillStyle = "#fdf8f3"; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-    ctx.fillStyle = "#3b1f2e";
+    ctx.fillStyle = theme.background; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    ctx.fillStyle = theme.primary;
     ctx.font = "150px Georgia, serif";
     ctx.textBaseline = "middle";
     ctx.fillText(initials(salon.name || "S").slice(0, 1), cx, cy + 8);
   }
   ctx.restore();
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.strokeStyle = "#e8c39a"; ctx.lineWidth = 5; ctx.stroke();
+  ctx.strokeStyle = mixHex(theme.accent, "#ffffff", 0.38); ctx.lineWidth = 5; ctx.stroke();
   ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = "#fdf3e7";
+  ctx.fillStyle = theme.onPrimary;
   ctx.font = "bold 76px Georgia, serif";
-  let y = wrapText(ctx, salon.name || "Meu salão", cx, 500, W - 180, 88, 2);
-  ctx.fillStyle = "#e8c39a";
+  let y = wrapText(ctx, salon.name || "Meu salão", cx, hasCover ? 600 : 500, W - 180, 88, 2);
+  ctx.fillStyle = mixHex(theme.onPrimary, theme.accent, 0.45);
   ctx.font = "52px Georgia, serif";
   ctx.fillText("Agende seu horário", cx, y + 30);
   // QR em caixa branca
-  const qrSize = 430, qrX = cx - qrSize / 2, qrY = y + 90;
+  const qrSize = hasCover ? 350 : 430, qrX = cx - qrSize / 2, qrY = y + (hasCover ? 70 : 90);
   ctx.fillStyle = "#ffffff";
   const rad = 36;
   ctx.beginPath();
@@ -1926,11 +2201,11 @@ async function generateCardPng() {
     const qrImg = await loadImage("data:image/svg+xml;charset=utf-8," + encodeURIComponent(data.qrSvg));
     ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
   }
-  ctx.fillStyle = "#fdf3e7";
+  ctx.fillStyle = theme.onPrimary;
   ctx.font = "bold 40px Arial, sans-serif";
   wrapText(ctx, data.publicUrl.replace(/^https?:\/\//, ""), cx, qrY + qrSize + 110, W - 160, 48, 2);
   if (salon.whatsapp) {
-    ctx.fillStyle = "#ecd9c8";
+    ctx.fillStyle = mixHex(theme.onPrimary, theme.accent, 0.3);
     ctx.font = "38px Arial, sans-serif";
     const d = digits(salon.whatsapp);
     const label = d.length >= 10 ? "(" + d.slice(-11, -9) + ") " + d.slice(-9, -4) + "-" + d.slice(-4) : d;
@@ -1982,14 +2257,18 @@ async function pageSettings(page) {
   const salon = await api("/api/salon");
   state.salon = Object.assign({}, state.salon, salon.salon || salon);
   const s = state.salon;
+  const settingsIdentityDraft = { coverDataUrl: s.coverDataUrl || "", theme: themeOf(s.theme), coverTouched: false, themeTouched: false };
   const publicUrl = location.origin + "/agendar/" + (s.slug || "");
-  page.innerHTML = pageHead("Configurações", "Dados do salão, horários, regras e equipe") +
+  page.innerHTML = pageHead("Configurações", "Identidade visual, dados do salão, horários, regras e equipe") +
     cardSectionHtml() +
-    '<section class="section card"><h2>Foto da logo</h2>' +
+    '<section class="section card"><h2>Identidade visual</h2>' +
+    '<p class="small muted">Logo, foto de capa e cores aparecem no link público, no catálogo, no agente 24h e no cartão. Confira a prévia e salve.</p>' +
     '<div class="logo-upload"><div id="settings-logo-preview">' + logoHtml(s) + "</div><div>" +
     field("Trocar logo", '<input class="input" type="file" id="settings-logo" accept="image/png,image/jpeg,image/webp">', "Aparece no painel, na página pública e no cartão. A gente redimensiona para você.") +
     (s.logoDataUrl ? '<button class="btn btn-sm btn-danger" id="logo-remove" type="button">Remover logo</button>' : "") +
-    "</div></div></section>" +
+    "</div></div>" +
+    identityEditorHtml("settings", settingsIdentityDraft, s.name, s.logoDataUrl) +
+    '<button class="btn btn-rose mt" type="button" id="identity-save">Salvar capa e cores</button></section>' +
     '<form id="form-salon"><section class="section card"><h2>Dados do salão</h2>' +
     '<div class="grid2">' + field("Nome do salão", input("name", 'required maxlength="80" value="' + esc(s.name || "") + '"')) +
     field("Link (slug)", input("slug", 'maxlength="50" value="' + esc(s.slug || "") + '"'), "Mudar o link quebra o endereço antigo já compartilhado.") + "</div>" +
@@ -2016,8 +2295,27 @@ async function pageSettings(page) {
     '<button class="btn" data-action="seed">Carregar dados de demonstração</button></section>';
 
   wireCardSection();
+  wireIdentityEditor("settings", settingsIdentityDraft, {
+    name: () => s.name || "Seu salão",
+    logo: () => s.logoDataUrl || "",
+  });
+  $("#identity-save").addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const payload = { theme: validateThemeClient(settingsIdentityDraft.theme) };
+      if (settingsIdentityDraft.coverTouched) payload.coverDataUrl = settingsIdentityDraft.coverDataUrl || "";
+      const saved = await api("/api/salon", { method: "PUT", body: payload });
+      state.salon = Object.assign({}, state.salon, saved.salon || saved);
+      cardDataCache = null;
+      toast("Identidade visual salva! Capa e cores já estão no seu link e no cartão.", "ok");
+      renderApp();
+    } catch (e) { errToast(e); ev.target.disabled = false; }
+  });
   const settingsLogoDraft = { logoDataUrl: "" };
-  wireLogoInput("settings-logo", "settings-logo-preview", settingsLogoDraft);
+  wireLogoInput("settings-logo", "settings-logo-preview", settingsLogoDraft, () => {
+    s.logoDataUrl = settingsLogoDraft.logoDataUrl;
+    if (settingsIdentityDraft.refreshIdentity) settingsIdentityDraft.refreshIdentity();
+  });
   $("#settings-logo").addEventListener("change", async () => {
     // wireLogoInput já processou; espera um tick e salva se gerou imagem.
     setTimeout(async () => {
@@ -2105,13 +2403,10 @@ async function renderPublic(slug) {
   if (data.paused) {
     const s = data.salon || {};
     document.title = (s.name || "Salão") + " — agendamento online";
-    appEl().innerHTML = '<main class="public-wrap" id="conteudo">' +
-      '<header class="public-hero">' + logoHtml(s) + "<h1>" + esc(s.name || "Nosso salão") + "</h1>" +
-      '<p class="sub">' + esc(data.pausedMessage || "Nosso agendamento online está pausado no momento.") + "</p>" +
-      '<div class="row" style="justify-content:center;margin-top:14px">' +
-      (s.whatsapp ? '<a class="btn btn-rose" href="' + waLink(s.whatsapp, "Olá! Quero marcar um horário.") + '" target="_blank" rel="noopener">Chamar no WhatsApp</a>' : "") +
-      (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "") +
-      "</div></header>" +
+    appEl().innerHTML = '<main class="public-wrap" id="conteudo" style="' + themeStyle(s.theme) + '">' +
+      publicHeroHtml(s, data.pausedMessage || "Nosso agendamento online está pausado no momento.",
+        (s.whatsapp ? '<a class="btn btn-rose" href="' + waLink(s.whatsapp, "Olá! Quero marcar um horário.") + '" target="_blank" rel="noopener">Chamar no WhatsApp</a>' : "") +
+        (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "")) +
       '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p></main>';
     return;
   }
@@ -2128,19 +2423,26 @@ async function renderPublic(slug) {
   };
   drawPublic();
 }
+function publicHeroHtml(s, sub, badges) {
+  return '<header class="public-hero' + (s.coverDataUrl ? " has-cover" : "") + '">' +
+    (s.coverDataUrl ? '<img class="cover-img" src="' + s.coverDataUrl + '" alt="Foto de capa de ' + esc(s.name || "salão") + '">' : "") +
+    '<div class="cover-shade" aria-hidden="true"></div>' +
+    '<div class="public-hero-content">' + logoHtml(s) +
+    "<h1>" + esc(s.name || "Nosso salão") + "</h1>" +
+    '<p class="sub">' + esc(sub) + "</p>" +
+    (badges ? '<div class="row" style="justify-content:center;margin-top:14px">' + badges + "</div>" : "") +
+    "</div></header>";
+}
 function publicHero() {
   const p = state.pub, s = p.salon;
   const insta = s.instagram ? String(s.instagram).replace(/^@/, "") : "";
   document.title = (s.name || "Salão") + " — agende seu horário online";
-  return '<header class="public-hero">' + logoHtml(s) +
-    "<h1>" + esc(s.name || "Nosso salão") + "</h1>" +
-    '<p class="sub">Agende seu horário online em menos de um minuto ✿</p>' +
-    '<div class="row" style="justify-content:center;margin-top:14px">' +
+  const badges =
     (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "") +
     (insta ? '<a class="badge" href="https://instagram.com/' + esc(insta) + '" target="_blank" rel="noopener">@' + esc(insta) + "</a>" : "") +
     (s.whatsapp ? '<a class="badge" href="' + waLink(s.whatsapp, "Olá! Vim pelo link de agendamento.") + '" target="_blank" rel="noopener">WhatsApp do salão</a>' : "") +
-    (p.agentEnabled ? '<span class="badge agent-badge">◐ Atendimento 24h disponível</span>' : "") +
-    "</div></header>";
+    (p.agentEnabled ? '<span class="badge agent-badge">◐ Atendimento 24h disponível</span>' : "");
+  return publicHeroHtml(s, "Agende seu horário online em menos de um minuto ✿", badges);
 }
 function publicProductsHtml() {
   const p = state.pub;
@@ -2294,9 +2596,9 @@ function drawPublic() {
       (salonWa ? '<a class="btn btn-rose btn-block" href="' + salonWa + '" target="_blank" rel="noopener">Falar com o salão no WhatsApp</a>' : "") +
       '<button class="btn btn-block" data-action="pub-again">Fazer outro agendamento</button></div>';
   }
-  appEl().innerHTML = '<main class="public-wrap" id="conteudo">' + publicHero() + (p.step <= 4 ? stepsBar : "") + body +
-    '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p></main>' +
-    agentChatHtml();
+  appEl().innerHTML = '<main class="public-wrap" id="conteudo" style="' + themeStyle(p.salon.theme) + '">' + publicHero() + (p.step <= 4 ? stepsBar : "") + body +
+    '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p>' +
+    agentChatHtml() + "</main>";
   if (p.step === 3) {
     $("#pub-date").addEventListener("change", (e) => { p.date = e.target.value || todayISO(); p.startMin = null; loadPublicSlots(); });
     loadPublicSlots();
@@ -2458,7 +2760,9 @@ document.addEventListener("submit", async (ev) => {
         planId: d.planId || salesDraft.planId, salonName: d.salonName, slug: d.slug ? slugify(d.slug) : undefined, name: d.name,
         email: d.email, password: d.password, whatsapp: d.whatsapp || undefined,
         address: d.address || undefined, instagram: d.instagram || undefined,
-        logoDataUrl: salesDraft.logoDataUrl || undefined } });
+        logoDataUrl: salesDraft.logoDataUrl || undefined,
+        coverDataUrl: salesDraft.coverDataUrl || undefined,
+        theme: validateThemeClient(salesDraft.theme) } });
       state.user = data.user; state.salon = data.salon; state.subscription = data.subscription;
       const goCheckout = () => { renderPending(); startCheckout($('[data-action="checkout"]'), d.planId || salesDraft.planId, "activation"); };
       if (data.recoveryCodes && data.recoveryCodes.length) {
@@ -2470,11 +2774,15 @@ document.addEventListener("submit", async (ev) => {
     } else if (form.id === "form-pending-data") {
       const payload = { whatsapp: d.whatsapp || "", instagram: d.instagram || "", address: d.address || "" };
       if (salesDraft.logoDataUrl) payload.logoDataUrl = salesDraft.logoDataUrl;
+      if (pendingDraft.coverTouched) payload.coverDataUrl = pendingDraft.coverDataUrl || "";
+      payload.theme = validateThemeClient(pendingDraft.theme);
       const saved = await api("/api/salon", { method: "PUT", body: payload });
       state.salon = Object.assign({}, state.salon, saved.salon || saved);
       salesDraft.logoDataUrl = "";
+      pendingDraft.coverTouched = false;
+      pendingDraft.themeTouched = false;
       cardDataCache = null;
-      toast("Dados salvos! Agora é só ativar ✿", "ok");
+      toast("Dados e identidade visual salvos! Agora é só ativar ✿", "ok");
       renderPending();
     } else if (form.id === "form-invite") {
       await afterAuth(await api("/api/auth/accept-invite", { method: "POST", noAuthRedirect: true, body: {
