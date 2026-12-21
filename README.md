@@ -1,7 +1,7 @@
 # Salão Agenda — app pago de agendamento para salões
 
-Página de vendas pública com **3 planos** → cadastro do salão (dados, foto da
-logo, plano escolhido e domínio desejado, se houver) → checkout InfinitePay
+Página de vendas pública com **3 planos** → cadastro do salão (dados, logo,
+foto de capa, cores da marca, plano escolhido e domínio desejado, se houver) → checkout InfinitePay
 da ativação → painel com agenda sem conflito, link público de agendamento,
 cartão compartilhável com QR Code, catálogo completo de serviços e produtos,
 financeiro com comissão, automação de WhatsApp (templates e filas, envio
@@ -18,7 +18,7 @@ estático em `public/`.
 
 | Plano | Ativação | Manutenção | Inclui | Não inclui |
 |---|---|---|---|---|
-| **Básico** (`basico`) | **R$ 100,00 único** | **Sem mensalidade e sem expiração** | Agenda online com link público e cartão com QR Code; catálogo completo (serviços + produtos com preço e estoque); automação de WhatsApp (templates, confirmações e lembretes, envio manual) | Domínio próprio, agente 24h, site oficial e SEO |
+| **Básico** (`basico`) | **R$ 100,00 único** | **Sem mensalidade e sem expiração** | Agenda online com link público e cartão com QR Code; identidade visual (logo, foto de capa e cores); catálogo completo (serviços + produtos com preço e estoque); automação de WhatsApp (templates, confirmações e lembretes, envio manual) | Domínio próprio, agente 24h, site oficial e SEO |
 | **Empresarial** (`empresarial`) | R$ 300,00 | R$ 99,00 a cada 30 dias (primeiros 30 dias incluídos na ativação) | Tudo do Básico + domínio próprio (implantação acompanhada pelo status no painel) + agente público 24h no link do salão, com conversas registradas | Site oficial e SEO |
 | **Enterprise** (`enterprise`) | R$ 600,00 | R$ 197,00 a cada 30 dias (primeiros 30 dias incluídos na ativação) | Tudo do Empresarial + site oficial + SEO (presença no Google acompanhada pelo status no painel) | — |
 
@@ -69,7 +69,7 @@ compatibilidade com o frontend antigo.
 ### Checkout, confirmação e estorno
 
 - Salão novo nasce **pendente** no plano escolhido: pode completar
-  dados/logo/implantação e pagar; agenda, catálogo, clientes, financeiro e
+  dados/logo/capa/cores/implantação e pagar; agenda, catálogo, clientes, financeiro e
   link público só liberam com a ativação confirmada (mutações retornam 402
   `payment_required` e o link público pausa com mensagem elegante e botão
   de WhatsApp). Depois de ativo, nada bloqueia a agenda básica.
@@ -119,6 +119,24 @@ aparece no painel (`GET /api/catalog`) e no público
 salão; DELETE é soft (`active=false`). **Produto não é loja**: não há
 carrinho nem checkout de produto para a cliente — o agendamento online é de
 serviço, e a venda do produto continua fora do app.
+
+### Identidade visual: foto de capa e cores (todos os planos)
+
+No cadastro, na tela de ativação pendente e em **Configurações >
+Identidade visual**, o salão define logo, **foto de capa** (PNG/JPG/WebP,
+recorte central 16:9 até 1600×900 e compressão no navegador, no máximo
+600 KB com magic bytes conferidos, prévia/trocar/remover) e **cores**:
+6 paletas prontas (Ameixa & dourado, Rosa suave, Preto & dourado, Verde
+spa, Azul sereno, Terracota) ou cores personalizadas — principal,
+destaque, fundo e texto — com seletor de cor + código hex validado,
+prévia ao vivo do link e botão de restaurar o padrão. O servidor recusa
+cor inválida e contraste insuficiente (texto sobre fundo ≥ 4,5:1;
+principal/destaque sobre fundo ≥ 3:1, WCAG) e calcula a cor legível
+sobre principal/destaque (`onPrimary`/`onAccent`). Capa e cores valem no
+hero do link público (com sobreposição legível), catálogo, agente 24h e
+cartão compartilhável (prévia e PNG); o painel mantém a identidade
+padrão. Só dono/gerente altera; tudo isolado por salão e exposto em
+`salon.coverDataUrl`/`salon.theme` (público, catálogo e cartão incluídos).
 
 ### Automação de WhatsApp (todos os planos, envio manual)
 
@@ -260,11 +278,11 @@ tela. Valores em centavos (`priceCents` etc.), horários do dia em minutos
 |---|---|---|
 | `GET /api/health` | público | ping real no banco; 503 se cair |
 | `GET /api/plan` · `GET /api/plans` | público | `plans[]` completo (ativação/manutenção/recursos), regras de manutenção e upgrade; topo = Básico p/ compatibilidade |
-| `POST /api/auth/register` | público | cria salão + dono (`planId` opcional, padrão Básico; `desiredDomain` e logo opcionais), nasce pendente, retorna 8 códigos de recuperação |
+| `POST /api/auth/register` | público | cria salão + dono (`planId` opcional, padrão Básico; `desiredDomain`, logo, `coverDataUrl` e `theme` opcionais), nasce pendente, retorna 8 códigos de recuperação |
 | `POST /api/auth/login` · `logout` · `GET /api/me` | — | sessão; `/api/me` traz salão, assinatura e planos |
 | `POST /api/auth/recovery/reset` · `regenerate` | público / logado | código de uso único; reset derruba sessões |
 | `POST /api/invites` · `POST /api/auth/accept-invite` | dono/gerente | perfis dono, gerente, profissional, recepcao (gerente não convida dono) |
-| `GET/PUT /api/salon` | todos / dono+gerente | nome, slug, endereço, WhatsApp, Instagram, horários por dia (0=domingo), antecedências, passo da grade, domínio desejado |
+| `GET/PUT /api/salon` | todos / dono+gerente | nome, slug, endereço, WhatsApp, Instagram, logo, capa, tema/cores, horários por dia (0=domingo), antecedências, passo da grade, domínio desejado |
 | CRUD `/api/services` `/api/professionals` `/api/clients` `/api/products` | leitura todos; escrita dono/gerente (clientes também recepção) | DELETE é soft; serviço/produto com descrição e foto; produto com estoque opcional; cliente traz `stats` |
 | `POST /api/products/:id/stock` | dono/gerente | define estoque ou ajusta por `delta` |
 | `GET /api/catalog` | equipe | catálogo completo do painel (serviços + produtos) |
@@ -286,4 +304,6 @@ tela. Valores em centavos (`priceCents` etc.), horários do dia em minutos
 | `POST /api/webhooks/infinitepay` | InfinitePay | aviso nunca ativa sozinho; confirma no `payment_check`; estorno/chargeback revoga só o efeito daquele pedido |
 | `GET /api/subscription` · `GET /api/orders` | equipe | plano, manutenção, alertas, opções de upgrade, implantação e histórico de pedidos |
 | `POST/DELETE /api/salon/logo` | dono/gerente | logo PNG/JPG/WebP até 300 KB (magic bytes conferidos) |
+| `POST/DELETE /api/salon/cover` | dono/gerente | foto de capa PNG/JPG/WebP até 600 KB (magic bytes conferidos) |
+| `PUT /api/salon/theme` | dono/gerente | paleta pronta ou cores personalizadas com contraste WCAG validado; `{reset:true}` restaura o padrão |
 | `GET /api/salon/card` | equipe | dados do cartão compartilhável + QR SVG local + texto/link de compartilhamento |
