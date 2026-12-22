@@ -16,10 +16,22 @@
   external_node_modules = ["pg"]
   included_files = ["lib/**"]
 
-# API primeiro; depois o fallback da SPA (inclui /agendar/:slug).
+# API primeiro; /agendar/:slug passa pela função para servir HTML com
+# meta OG/Twitter do salão e /agendar/:slug/cartao.png (prévia cartão);
+# depois o fallback da SPA.
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/agendar/*"
+  to = "/.netlify/functions/api/agendar/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/cartao-padrao.png"
+  to = "/.netlify/functions/api/cartao-padrao.png"
   status = 200
 
 [[redirects]]
