@@ -1718,29 +1718,208 @@ async function pageProfessionals(page) {
       '<button class="btn btn-sm" data-action="agenda-prof" data-id="' + p.id + '">Ver agenda</button></div></div></article>').join("") + "</div>"
       : emptyHtml("✿", "Nenhuma profissional cadastrada", "Cadastre sua equipe para montar a agenda."));
 }
+const DEFAULT_HOURS = {
+  0: { closed: true, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" },
+  1: { closed: false, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" },
+  2: { closed: false, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" },
+  3: { closed: false, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" },
+  4: { closed: false, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" },
+  5: { closed: false, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" },
+  6: { closed: false, open: "09:00", close: "14:00", breakStart: "", breakEnd: "" },
+};
+function normClosedClient(v, fallback) {
+  if (v === undefined || v === null || v === "") return !!fallback;
+  if (typeof v === "string") return ["true", "1", "sim", "yes", "on"].includes(v.trim().toLowerCase());
+  return !!v;
+}
+function hourValue(v, fallback) {
+  if (typeof v === "number") return minToHHMM(v);
+  return /^\d{1,2}:\d{2}$/.test(String(v || "")) ? String(v).padStart(5, "0") : fallback;
+}
+function normalizedHoursClient(hours) {
+  const out = {};
+  for (let day = 0; day <= 6; day++) {
+    const raw = (hours && (hours[day] || hours[String(day)])) || {};
+    const base = DEFAULT_HOURS[day];
+    let closed;
+    if (raw.closed !== undefined) closed = normClosedClient(raw.closed, base.closed);
+    else if (raw.isOpen !== undefined) closed = !normClosedClient(raw.isOpen, !base.closed);
+    else if (raw.openDay !== undefined) closed = !normClosedClient(raw.openDay, !base.closed);
+    else if (raw.enabled !== undefined) closed = !normClosedClient(raw.enabled, !base.closed);
+    else closed = base.closed;
+    out[day] = {
+      closed,
+      open: hourValue(raw.open, base.open),
+      close: hourValue(raw.close, base.close),
+      breakStart: hourValue(raw.breakStart, ""),
+      breakEnd: hourValue(raw.breakEnd, ""),
+    };
+  }
+  return out;
+}
+function hoursDaySummary(h) {
+  if (!h || h.closed) return "Fechado";
+  return h.open + " às " + h.close + (h.breakStart && h.breakEnd ? " · intervalo " + h.breakStart + "–" + h.breakEnd : " · sem intervalo");
+}
+function hoursSummaryHtml(hours) {
+  const h = normalizedHoursClient(hours);
+  const groups = [];
+  [1, 2, 3, 4, 5, 6, 0].forEach((day) => {
+    const label = hoursDaySummary(h[day]);
+    const last = groups[groups.length - 1];
+    if (last && last.label === label && last.days[last.days.length - 1] === day - 1) last.days.push(day);
+    else groups.push({ days: [day], label });
+  });
+  const short = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+  return groups.map((g) => {
+    const when = g.days.length === 1 ? short[g.days[0]] : short[g.days[0]] + " a " + short[g.days[g.days.length - 1]];
+    return "<strong>" + when + ":</strong> " + esc(g.label.toLowerCase());
+  }).join(" · ");
+}
+function validateHoursClient(hours) {
+  const h = normalizedHoursClient(hours);
+  for (const day of [1, 2, 3, 4, 5, 6, 0]) {
+    const d = h[day];
+    if (d.closed) continue;
+    if (!d.open || !d.close) return "Em " + DAY_NAMES[day] + ", informe a abertura e o fechamento.";
+    if (hhmmToMin(d.close) <= hhmmToMin(d.open)) return "Em " + DAY_NAMES[day] + ", o fechamento precisa ser depois da abertura.";
+    if ((d.breakStart && !d.breakEnd) || (!d.breakStart && d.breakEnd)) return "Em " + DAY_NAMES[day] + ", informe o início e o fim do intervalo, ou desmarque o intervalo.";
+    if (d.breakStart && hhmmToMin(d.breakEnd) <= hhmmToMin(d.breakStart)) return "Em " + DAY_NAMES[day] + ", o fim do intervalo precisa ser depois do início.";
+    if (d.breakStart && (hhmmToMin(d.breakStart) < hhmmToMin(d.open) || hhmmToMin(d.breakEnd) > hhmmToMin(d.close))) {
+      return "Em " + DAY_NAMES[day] + ", o intervalo precisa ficar entre a abertura e o fechamento.";
+    }
+  }
+  return "";
+}
 function hoursFieldsHtml(hours, prefix) {
-  hours = hours || {};
-  return [1, 2, 3, 4, 5, 6, 0].map((day) => {
-    const h = hours[day] || hours[String(day)] || {};
-    const closed = !!h.closed;
-    return '<div class="hours-row"><label class="check"><input type="checkbox" name="' + prefix + "-closed-" + day + '"' + (closed ? " checked" : "") + "> " + DAY_NAMES[day] + " fechado</label>" +
+  const normalized = normalizedHoursClient(hours);
+  const rows = [1, 2, 3, 4, 5, 6, 0].map((day) => {
+    const h = normalized[day];
+    const isOpen = !h.closed;
+    const hasBreak = !!(h.breakStart && h.breakEnd);
+    const dis = isOpen ? "" : " disabled";
+    const breakDis = isOpen && hasBreak ? "" : " disabled";
+    return '<div class="hours-row' + (isOpen ? " is-open" : " is-closed") + '" data-hours-day="' + day + '">' +
+      '<div class="hours-day-head"><div><strong>' + DAY_NAMES[day] + '</strong><span class="hours-status" data-hours-status>' + (isOpen ? "Aberto" : "Fechado") + "</span></div>" +
+      '<label class="switch" aria-label="Abrir em ' + DAY_NAMES[day] + '"><input type="checkbox" role="switch" name="' + prefix + "-openDay-" + day + '" data-hours-open' + (isOpen ? " checked" : "") + '><span aria-hidden="true"></span></label></div>' +
       '<div class="hours-fields">' +
-      '<label>Abre<input class="input" type="time" name="' + prefix + "-open-" + day + '" value="' + (h.open != null ? (typeof h.open === "number" ? minToHHMM(h.open) : h.open) : "09:00") + '"></label>' +
-      '<label>Fecha<input class="input" type="time" name="' + prefix + "-close-" + day + '" value="' + (h.close != null ? (typeof h.close === "number" ? minToHHMM(h.close) : h.close) : "18:00") + '"></label>' +
-      '<label>Pausa início<input class="input" type="time" name="' + prefix + "-breakStart-" + day + '" value="' + (h.breakStart != null ? (typeof h.breakStart === "number" ? minToHHMM(h.breakStart) : h.breakStart) : "") + '"></label>' +
-      '<label>Pausa fim<input class="input" type="time" name="' + prefix + "-breakEnd-" + day + '" value="' + (h.breakEnd != null ? (typeof h.breakEnd === "number" ? minToHHMM(h.breakEnd) : h.breakEnd) : "") + '"></label>' +
-      "</div></div>";
+      '<label>Abre<input class="input" type="time" name="' + prefix + "-open-" + day + '" value="' + h.open + '"' + dis + "></label>" +
+      '<label>Fecha<input class="input" type="time" name="' + prefix + "-close-" + day + '" value="' + h.close + '"' + dis + "></label>" +
+      '<label class="hours-break-toggle"><span>Intervalo</span><span class="check-inline"><input type="checkbox" name="' + prefix + "-hasBreak-" + day + '" data-hours-break' + (hasBreak ? " checked" : "") + dis + "> almoço/pausa</span></label>" +
+      '<label>Pausa início<input class="input" type="time" name="' + prefix + "-breakStart-" + day + '" value="' + (h.breakStart || "12:00") + '"' + breakDis + "></label>" +
+      '<label>Pausa fim<input class="input" type="time" name="' + prefix + "-breakEnd-" + day + '" value="' + (h.breakEnd || "13:00") + '"' + breakDis + "></label>" +
+      "</div>" +
+      '<div class="hours-row-actions"><span data-hours-day-summary>' + esc(hoursDaySummary(h)) + '</span><span class="row">' +
+      '<button type="button" class="linkbtn" data-hours-copy="weekdays" data-day="' + day + '">Copiar p/ seg–sex</button>' +
+      '<button type="button" class="linkbtn" data-hours-copy="all" data-day="' + day + '">Copiar p/ todos</button></span></div></div>';
   }).join("");
+  return '<div class="hours-editor" data-hours-editor="' + prefix + '">' +
+    '<div class="hours-toolbar" aria-label="Atalhos de horários">' +
+    '<button type="button" class="chip" data-hours-preset="padrao">Padrão: seg–sex 9h–18h, sáb 9h–14h</button>' +
+    '<button type="button" class="chip" data-hours-preset="sem-interval">Seg–sex sem intervalo</button>' +
+    '<button type="button" class="chip" data-hours-preset="todos">Todos os dias 9h–18h</button>' +
+    '<button type="button" class="chip" data-hours-preset="fechar-fds">Fechar sábado e domingo</button></div>' +
+    '<p class="small muted">Ligue o interruptor para abrir o dia. Desligado significa <strong>fechado</strong>. Depois clique em salvar.</p>' +
+    rows +
+    '<div class="hours-summary" data-hours-summary aria-live="polite"><strong>Resumo:</strong> ' + hoursSummaryHtml(normalized) + "</div>" +
+    '<div class="alert bad" data-hours-error hidden></div></div>';
 }
 function readHours(form, prefix) {
   const hours = {};
   for (let day = 0; day <= 6; day++) {
     const get = (k) => { const el = form.elements[prefix + "-" + k + "-" + day]; return el ? el.value : ""; };
-    const closedEl = form.elements[prefix + "-closed-" + day];
-    hours[day] = { closed: !!(closedEl && closedEl.checked), open: get("open") || "09:00", close: get("close") || "18:00",
-      breakStart: get("breakStart") || null, breakEnd: get("breakEnd") || null };
+    const openEl = form.elements[prefix + "-openDay-" + day];
+    const breakEl = form.elements[prefix + "-hasBreak-" + day];
+    const hasBreak = !!(breakEl && breakEl.checked);
+    hours[day] = {
+      closed: !(openEl && openEl.checked),
+      open: get("open") || "09:00",
+      close: get("close") || "18:00",
+      breakStart: hasBreak ? (get("breakStart") || null) : null,
+      breakEnd: hasBreak ? (get("breakEnd") || null) : null,
+    };
   }
   return hours;
+}
+function setHoursDay(form, prefix, day, value) {
+  const h = normalizedHoursClient({ [day]: value })[day];
+  const set = (k, v) => { const el = form.elements[prefix + "-" + k + "-" + day]; if (el) el.value = v; };
+  const openEl = form.elements[prefix + "-openDay-" + day];
+  const breakEl = form.elements[prefix + "-hasBreak-" + day];
+  if (openEl) openEl.checked = !h.closed;
+  if (breakEl) breakEl.checked = !!(h.breakStart && h.breakEnd);
+  set("open", h.open); set("close", h.close);
+  set("breakStart", h.breakStart || "12:00"); set("breakEnd", h.breakEnd || "13:00");
+}
+function refreshHoursEditor(form, prefix) {
+  const root = $('[data-hours-editor="' + prefix + '"]', form);
+  if (!root) return "";
+  const hours = readHours(form, prefix);
+  [1, 2, 3, 4, 5, 6, 0].forEach((day) => {
+    const row = $('[data-hours-day="' + day + '"]', root);
+    if (!row) return;
+    const h = hours[day];
+    const isOpen = !h.closed;
+    const hasBreak = !!(h.breakStart && h.breakEnd);
+    row.classList.toggle("is-open", isOpen);
+    row.classList.toggle("is-closed", !isOpen);
+    const status = $("[data-hours-status]", row);
+    if (status) status.textContent = isOpen ? "Aberto" : "Fechado";
+    ["open", "close", "hasBreak"].forEach((k) => {
+      const el = form.elements[prefix + "-" + k + "-" + day];
+      if (el) el.disabled = !isOpen;
+    });
+    ["breakStart", "breakEnd"].forEach((k) => {
+      const el = form.elements[prefix + "-" + k + "-" + day];
+      if (el) el.disabled = !(isOpen && hasBreak);
+    });
+    const summary = $("[data-hours-day-summary]", row);
+    if (summary) summary.textContent = hoursDaySummary(h);
+  });
+  const summary = $("[data-hours-summary]", root);
+  if (summary) summary.innerHTML = "<strong>Resumo:</strong> " + hoursSummaryHtml(hours);
+  const error = validateHoursClient(hours);
+  const errorBox = $("[data-hours-error]", root);
+  if (errorBox) { errorBox.hidden = !error; errorBox.textContent = error; }
+  return error;
+}
+function wireHoursEditor(form, prefix) {
+  const root = $('[data-hours-editor="' + prefix + '"]', form);
+  if (!root || root.dataset.wired) return;
+  root.dataset.wired = "1";
+  const changed = () => refreshHoursEditor(form, prefix);
+  root.addEventListener("change", changed);
+  root.addEventListener("input", changed);
+  root.addEventListener("click", (ev) => {
+    const copy = ev.target.closest("[data-hours-copy]");
+    const preset = ev.target.closest("[data-hours-preset]");
+    if (copy) {
+      const sourceDay = Number(copy.dataset.day);
+      const source = readHours(form, prefix)[sourceDay];
+      const targets = copy.dataset.hoursCopy === "all" ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+      targets.forEach((day) => setHoursDay(form, prefix, day, source));
+      changed();
+      toast(copy.dataset.hoursCopy === "all" ? "Horário copiado para todos os dias. Salve para confirmar." : "Horário copiado para segunda a sexta. Salve para confirmar.", "ok");
+      return;
+    }
+    if (!preset) return;
+    const kind = preset.dataset.hoursPreset;
+    if (kind === "padrao") {
+      for (let day = 0; day <= 6; day++) setHoursDay(form, prefix, day, DEFAULT_HOURS[day]);
+    } else if (kind === "sem-interval") {
+      [1, 2, 3, 4, 5].forEach((day) => setHoursDay(form, prefix, day, { closed: false, open: "09:00", close: "18:00", breakStart: "", breakEnd: "" }));
+    } else if (kind === "todos") {
+      for (let day = 0; day <= 6; day++) setHoursDay(form, prefix, day, { closed: false, open: "09:00", close: "18:00", breakStart: "12:00", breakEnd: "13:00" });
+    } else if (kind === "fechar-fds") {
+      [0, 6].forEach((day) => {
+        const current = readHours(form, prefix)[day];
+        setHoursDay(form, prefix, day, Object.assign({}, current, { closed: true }));
+      });
+    }
+    changed();
+    toast("Horários ajustados na tela. Clique em salvar para confirmar.", "ok");
+  });
+  refreshHoursEditor(form, prefix);
 }
 function openProfessionalModal(p) {
   p = p || {};
@@ -1753,12 +1932,17 @@ function openProfessionalModal(p) {
     '<div class="field"><label>Serviços que faz</label><div class="chips" id="prof-services">' +
     state.services.map((s) => '<button type="button" class="chip" data-id="' + s.id + '" aria-pressed="' + ((p.serviceIds || []).map(String).includes(String(s.id))) + '">' + esc(s.name) + "</button>").join("") +
     '</div><span class="hint">Nenhum marcado = faz todos.</span></div>' +
-    '<div class="field"><label>Horários de trabalho</label><div>' + hoursFieldsHtml(p.hours, "ph") + '</div><span class="hint">Folgas pontuais: use “Bloquear / folga” na Agenda.</span></div>' +
+    '<div class="field"><label>Horários de trabalho</label>' +
+    '<label class="check"><input type="checkbox" name="useSalonHours" id="prof-use-salon-hours"' + (!p.hours ? " checked" : "") + '> Usar os horários do salão</label>' +
+    '<div id="prof-hours-editor"' + (!p.hours ? ' hidden' : '') + '>' + hoursFieldsHtml(p.hours || (state.salon && state.salon.hours), "ph") + '</div>' +
+    '<span class="hint">Desmarque para definir dias/horários próprios ou folga semanal. Folgas pontuais: use “Bloquear / folga” na Agenda.</span></div>' +
     '<label class="check"><input type="checkbox" name="active"' + (p.active === false ? "" : " checked") + "> Profissional ativa</label>" +
     '<div class="row mt" style="justify-content:space-between">' +
     (p.id ? '<button type="button" class="btn btn-danger" id="prof-delete">Excluir</button>' : "<span></span>") +
     '<span class="row"><button type="button" class="btn" data-action="modal-close">Cancelar</button><button class="btn btn-rose" type="submit">Salvar</button></span></div></form>');
   $$("#prof-services .chip").forEach((chip) => chip.addEventListener("click", () => chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"))));
+  wireHoursEditor($("#form-prof"), "ph");
+  $("#prof-use-salon-hours").addEventListener("change", (ev) => { $("#prof-hours-editor").hidden = ev.target.checked; if (!ev.target.checked) refreshHoursEditor($("#form-prof"), "ph"); });
   if (p.id) $("#prof-delete").addEventListener("click", () => confirmModal("Excluir profissional?", '"' + p.name + '" será removida da equipe.', "Excluir", async () => {
     await api("/api/professionals/" + p.id, { method: "DELETE" }); toast("Profissional excluída.", "ok"); renderPage();
   }, true));
@@ -1768,7 +1952,8 @@ function openProfessionalModal(p) {
       const d = formData(ev.target);
       const payload = { name: d.name, specialties: d.specialties || "", commissionPct: Number(d.commissionPct) || 0, color: d.color,
         serviceIds: $$("#prof-services .chip[aria-pressed='true']").map((c) => c.dataset.id),
-        hours: readHours(ev.target, "ph"), active: !!ev.target.active.checked };
+        hours: ev.target.useSalonHours.checked ? null : readHours(ev.target, "ph"), active: !!ev.target.active.checked };
+      if (payload.hours) { const hoursError = validateHoursClient(payload.hours); if (hoursError) throw new Error(hoursError); }
       if (p.id) await api("/api/professionals/" + p.id, { method: "PUT", body: payload });
       else await api("/api/professionals", { method: "POST", body: payload });
       closeModal(); toast("Profissional salva!", "ok"); renderPage();
@@ -2275,7 +2460,7 @@ async function pageSettings(page) {
     field("Endereço", input("address", 'maxlength="160" placeholder="Rua, número, bairro, cidade" value="' + esc(s.address || "") + '"')) +
     '<div class="grid2">' + field("WhatsApp do salão", input("whatsapp", 'type="tel" inputmode="tel" placeholder="(92) 99999-9999" value="' + esc(s.whatsapp || "") + '"')) +
     field("Instagram", input("instagram", 'maxlength="60" placeholder="@seusalao" value="' + esc(s.instagram || "") + '"')) + "</div></section>" +
-    '<section class="section card"><h2>Horários de funcionamento</h2>' + hoursFieldsHtml(s.hours, "sh") + "</section>" +
+    '<section class="section card"><h2>Horários de funcionamento</h2>' + hoursFieldsHtml(s.hours, "sh") + '<button class="btn btn-rose mt" type="submit">Salvar horários</button></section>' +
     '<section class="section card"><h2>Regras de agendamento</h2><div class="grid2">' +
     field("Antecedência mínima (horas)", input("minAdvanceHours", 'type="number" min="0" step="0.5" value="' + (s.minAdvanceHours != null ? s.minAdvanceHours : 2) + '"'), "Cliente não agenda em cima da hora.") +
     field("Antecedência máxima (dias)", input("maxAdvanceDays", 'type="number" min="1" value="' + (s.maxAdvanceDays != null ? s.maxAdvanceDays : 60) + '"')) +
@@ -2337,16 +2522,19 @@ async function pageSettings(page) {
       toast("Logo removida.", "ok"); renderApp();
     } catch (e) { errToast(e); }
   });
+  wireHoursEditor($("#form-salon"), "sh");
   $("#form-salon").addEventListener("submit", async (ev) => {
     ev.preventDefault(); setBusy(ev.target, true);
     try {
       const d = formData(ev.target);
+      const hoursError = refreshHoursEditor(ev.target, "sh");
+      if (hoursError) throw new Error(hoursError);
       const payload = { name: d.name, slug: slugify(d.slug), address: d.address || "", whatsapp: d.whatsapp || "", instagram: d.instagram || "",
         hours: readHours(ev.target, "sh"), minAdvanceHours: Number(d.minAdvanceHours), maxAdvanceDays: Number(d.maxAdvanceDays),
         cancelHours: Number(d.cancelHours), slotStepMin: Number(d.slotStepMin) };
       const saved = await api("/api/salon", { method: "PUT", body: payload });
-      state.salon = Object.assign({}, state.salon, saved.salon || saved, payload);
-      toast("Configurações salvas!", "ok"); renderApp();
+      state.salon = Object.assign({}, state.salon, saved.salon || saved);
+      toast("Horários e configurações salvos!", "ok"); renderApp();
     } catch (e) { errToast(e); setBusy(ev.target, false); }
   });
   $("#form-invite-create").addEventListener("submit", async (ev) => {
@@ -2406,7 +2594,7 @@ async function renderPublic(slug) {
     appEl().innerHTML = '<main class="public-wrap" id="conteudo" style="' + themeStyle(s.theme) + '">' +
       publicHeroHtml(s, data.pausedMessage || "Nosso agendamento online está pausado no momento.",
         (s.whatsapp ? '<a class="btn btn-rose" href="' + waLink(s.whatsapp, "Olá! Quero marcar um horário.") + '" target="_blank" rel="noopener">Chamar no WhatsApp</a>' : "") +
-        (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "")) +
+        (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "")) + publicHoursHtml(s) +
       '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p></main>';
     return;
   }
@@ -2433,6 +2621,32 @@ function publicHeroHtml(s, sub, badges) {
     (badges ? '<div class="row" style="justify-content:center;margin-top:14px">' + badges + "</div>" : "") +
     "</div></header>";
 }
+function publicOpeningStatus(s) {
+  if (s && s.openingStatus && s.openingStatus.label) return s.openingStatus;
+  const hours = normalizedHoursClient(s && s.hours);
+  const now = new Date();
+  const day = hours[now.getDay()];
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  let stateName = "closed", label = "Fechado hoje", isOpenNow = false;
+  if (!day.closed) {
+    if (nowMin < hhmmToMin(day.open)) { stateName = "opens_later"; label = "Abre hoje às " + day.open; }
+    else if (day.breakStart && nowMin >= hhmmToMin(day.breakStart) && nowMin < hhmmToMin(day.breakEnd)) { stateName = "break"; label = "Em intervalo — volta às " + day.breakEnd; }
+    else if (nowMin < hhmmToMin(day.close)) { stateName = "open"; isOpenNow = true; label = "Aberto agora · fecha às " + day.close; }
+    else label = "Fechado agora";
+  }
+  return { state: stateName, isOpenNow, label, todayWeekday: now.getDay(), todayLabel: hoursDaySummary(day) };
+}
+function publicHoursHtml(s) {
+  const status = publicOpeningStatus(s);
+  const hours = normalizedHoursClient(s && s.hours);
+  const today = status.todayWeekday != null ? status.todayWeekday : new Date().getDay();
+  return '<section class="public-hours card" aria-label="Horários de funcionamento">' +
+    '<div class="row between"><h2>Horários</h2><span class="badge ' + (status.isOpenNow ? "ok" : status.state === "break" || status.state === "opens_later" ? "warn" : "bad") + '">' + esc(status.label) + "</span></div>" +
+    '<p class="small muted">Hoje: <strong>' + esc(status.todayLabel || hoursDaySummary(hours[today])) + "</strong></p>" +
+    '<ul class="public-hours-list">' + [1, 2, 3, 4, 5, 6, 0].map((day) =>
+      '<li' + (day === today ? ' class="today"' : "") + "><span>" + DAY_NAMES[day] + (day === today ? " · hoje" : "") + "</span><strong>" + esc(hoursDaySummary(hours[day])) + "</strong></li>").join("") +
+    "</ul></section>";
+}
 function publicHero() {
   const p = state.pub, s = p.salon;
   const insta = s.instagram ? String(s.instagram).replace(/^@/, "") : "";
@@ -2441,6 +2655,7 @@ function publicHero() {
     (s.address ? '<span class="badge">📍 ' + esc(s.address) + "</span>" : "") +
     (insta ? '<a class="badge" href="https://instagram.com/' + esc(insta) + '" target="_blank" rel="noopener">@' + esc(insta) + "</a>" : "") +
     (s.whatsapp ? '<a class="badge" href="' + waLink(s.whatsapp, "Olá! Vim pelo link de agendamento.") + '" target="_blank" rel="noopener">WhatsApp do salão</a>' : "") +
+    '<span class="badge ' + (publicOpeningStatus(s).isOpenNow ? "ok" : "warn") + '">' + esc(publicOpeningStatus(s).label) + '</span>' +
     (p.agentEnabled ? '<span class="badge agent-badge">◐ Atendimento 24h disponível</span>' : "");
   return publicHeroHtml(s, "Agende seu horário online em menos de um minuto ✿", badges);
 }
@@ -2596,7 +2811,7 @@ function drawPublic() {
       (salonWa ? '<a class="btn btn-rose btn-block" href="' + salonWa + '" target="_blank" rel="noopener">Falar com o salão no WhatsApp</a>' : "") +
       '<button class="btn btn-block" data-action="pub-again">Fazer outro agendamento</button></div>';
   }
-  appEl().innerHTML = '<main class="public-wrap" id="conteudo" style="' + themeStyle(p.salon.theme) + '">' + publicHero() + (p.step <= 4 ? stepsBar : "") + body +
+  appEl().innerHTML = '<main class="public-wrap" id="conteudo" style="' + themeStyle(p.salon.theme) + '">' + publicHero() + publicHoursHtml(p.salon) + (p.step <= 4 ? stepsBar : "") + body +
     '<p class="small muted" style="text-align:center;margin-top:34px">Agendamento online com <strong>Salão Agenda</strong></p>' +
     agentChatHtml() + "</main>";
   if (p.step === 3) {
@@ -2621,7 +2836,7 @@ async function loadPublicSlots() {
     if (p.professionalId) q.set("professionalId", p.professionalId);
     const data = await api("/api/public/" + encodeURIComponent(p.slug) + "/availability?" + q.toString(), { noAuthRedirect: true });
     const slots = pickList(data, ["slots"]);
-    if (!slots.length) { box.innerHTML = emptyHtml("▦", "Sem horários livres neste dia", "Tente outro dia ou outra profissional."); return; }
+    if (!slots.length) { const dh = data.dayHours; box.innerHTML = emptyHtml("▦", dh && dh.closed ? "Salão fechado neste dia" : "Sem horários livres neste dia", dh ? "Funcionamento: " + dh.label + ". Tente outro dia ou outra profissional." : "Tente outro dia ou outra profissional."); return; }
     box.innerHTML = '<div class="slot-grid">' + slots.map((s) =>
       '<button type="button" class="slot" data-action="pub-slot" data-min="' + s.startMin + '" data-prof="' + esc(s.professionalId || "") + '" aria-pressed="' + (p.startMin === s.startMin) + '">' + esc(s.label || minToHHMM(s.startMin)) + "</button>").join("") + "</div>";
   } catch (e) { box.innerHTML = '<div class="alert bad">' + esc(e.message) + "</div>"; }

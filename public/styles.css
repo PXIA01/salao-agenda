@@ -269,12 +269,39 @@ tbody tr:last-child td,tbody tr:last-child th{border-bottom:0}
 @media(max-width:700px){.week-grid{grid-template-columns:1fr}.week-day{min-height:0}.week-day h4{text-align:left}}
 .appt-time{font-size:18px;font-weight:800;color:var(--plum);text-align:center;flex:none;width:76px;font-variant-numeric:tabular-nums}
 .appt-time small{display:block;font-size:12px;font-weight:600;color:var(--muted)}
-.hours-row{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:start;padding:12px 0;border-bottom:1px solid var(--surface-2)}
-.hours-row:last-child{border-bottom:0}
-.hours-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-@media(max-width:640px){.hours-row{grid-template-columns:1fr}.hours-fields{grid-template-columns:1fr 1fr}}
-.hours-fields label{font-size:11.5px;font-weight:750;color:var(--muted);display:flex;flex-direction:column;gap:4px}
-.hours-fields .input{min-height:45px;padding:8px}
+.hours-editor{display:grid;gap:12px}
+.hours-toolbar{display:flex;flex-wrap:wrap;gap:8px}
+.hours-row{border:1.5px solid var(--line);border-radius:16px;padding:14px;background:var(--surface-3);transition:border-color .15s,background .15s,opacity .15s}
+.hours-row.is-open{border-color:var(--rose-line);background:#fff}
+.hours-row.is-closed{opacity:.78;background:var(--surface-2)}
+.hours-day-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}
+.hours-day-head strong{font-size:17px;color:var(--plum);margin-right:9px}
+.hours-status{display:inline-flex;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:850;background:var(--bad-bg);color:var(--bad)}
+.is-open .hours-status{background:var(--ok-bg);color:var(--ok)}
+.switch{position:relative;display:inline-flex;flex:none;cursor:pointer}
+.switch input{position:absolute;opacity:0;width:58px;height:34px;margin:0;cursor:pointer}
+.switch span{width:58px;height:34px;border-radius:999px;background:#cbb9ad;position:relative;transition:background .18s;box-shadow:inset 0 1px 3px rgba(0,0,0,.18)}
+.switch span::after{content:"";position:absolute;top:4px;left:4px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 7px rgba(0,0,0,.22);transition:transform .18s}
+.switch input:checked+span{background:var(--ok)}
+.switch input:checked+span::after{transform:translateX(24px)}
+.switch input:focus-visible+span{outline:3px solid var(--gold-2);outline-offset:2px}
+.hours-fields{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.hours-fields label{font-size:11.5px;font-weight:750;color:var(--muted);display:flex;flex-direction:column;gap:4px;min-width:0}
+.hours-fields .input{min-height:47px;padding:8px}
+.hours-fields .input:disabled{background:var(--surface-2);color:var(--muted);cursor:not-allowed}
+.check-inline{display:flex;align-items:center;gap:7px;min-height:47px;border:1.5px solid var(--line);border-radius:var(--radius-sm);padding:8px;background:var(--surface);color:var(--ink);font-size:13px}
+.check-inline input{width:20px;height:20px;accent-color:var(--rose);flex:none}
+.hours-row-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:9px;color:var(--muted);font-size:13.5px}
+.hours-row-actions .linkbtn{min-height:36px;padding:5px 3px}
+.hours-summary{background:var(--rose-soft);border:1px solid var(--rose-line);border-radius:14px;padding:13px 15px;line-height:1.65}
+.public-hours{margin:0 0 20px}
+.public-hours h2{margin:0}
+.public-hours-list{list-style:none;margin:10px 0 0;padding:0}
+.public-hours-list li{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid var(--surface-2)}
+.public-hours-list li.today{color:var(--plum);font-weight:750}
+.public-hours-list strong{text-align:right}
+@media(max-width:760px){.hours-fields{grid-template-columns:1fr 1fr}.hours-break-toggle{grid-column:1/-1}}
+@media(max-width:420px){.hours-fields{grid-template-columns:1fr 1fr}.hours-toolbar .chip{width:100%;text-align:left}.public-hours-list li{align-items:flex-start;flex-direction:column;gap:1px}.public-hours-list strong{text-align:left}}
 
 /* ---------- Modal e avisos ---------- */
 .modal-back{position:fixed;inset:0;background:rgba(43,20,34,.56);z-index:60;display:flex;align-items:flex-end;justify-content:center}
