@@ -360,6 +360,7 @@ class ApiError extends Error {
 async function api(path, opts) {
   opts = opts || {};
   const init = { method: opts.method || "GET", credentials: "same-origin", headers: {} };
+  if (opts.cache) init.cache = opts.cache;
   if (opts.body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.body); }
   let res;
   try { res = await fetch(path, init); }
@@ -2292,10 +2293,10 @@ function cardSectionHtml() {
     '<a class="btn btn-sm" href="' + esc(publicUrl) + '" target="_blank" rel="noopener">Abrir página do salão</a></div></section>';
 }
 
-let cardDataCache = null;
+// Sem cache: capa, logo, cores, nome, slug e WhatsApp podem ter acabado de
+// mudar; baixar/compartilhar sempre busca os dados atuais do cartão.
 async function fetchCardData() {
-  if (!cardDataCache) cardDataCache = await api("/api/salon/card");
-  return cardDataCache;
+  return api("/api/salon/card", { cache: "no-store" });
 }
 function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -2320,8 +2321,8 @@ function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
   return y + lines.length * lineHeight;
 }
 // Cartão PNG 1080x1350 (formato de post/story) com logo, QR e link.
-async function generateCardPng() {
-  const data = await fetchCardData();
+async function generateCardPng(cardData) {
+  const data = cardData || await fetchCardData();
   const salon = data.salon || {};
   const W = 1080, H = 1350;
   const canvas = document.createElement("canvas");
@@ -2353,11 +2354,14 @@ async function generateCardPng() {
   const cx = W / 2, cy = hasCover ? 400 : 250, r = hasCover ? 108 : 130;
   ctx.save();
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.closePath(); ctx.clip();
+  let logoImg = null;
   if (salon.logoDataUrl) {
-    const img = await loadImage(salon.logoDataUrl);
-    const scale = Math.max((r * 2) / img.naturalWidth, (r * 2) / img.naturalHeight);
-    const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
-    ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+    try { logoImg = await loadImage(salon.logoDataUrl); } catch (e) { logoImg = null; }
+  }
+  if (logoImg) {
+    const scale = Math.max((r * 2) / logoImg.naturalWidth, (r * 2) / logoImg.naturalHeight);
+    const w = logoImg.naturalWidth * scale, h = logoImg.naturalHeight * scale;
+    ctx.drawImage(logoImg, cx - w / 2, cy - h / 2, w, h);
   } else {
     ctx.fillStyle = theme.background; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
     ctx.fillStyle = theme.primary;
@@ -2375,20 +2379,23 @@ async function generateCardPng() {
   ctx.fillStyle = mixHex(theme.onPrimary, theme.accent, 0.45);
   ctx.font = "52px Georgia, serif";
   ctx.fillText("Agende seu horário", cx, y + 30);
-  // QR em caixa branca
-  const qrSize = hasCover ? 350 : 430, qrX = cx - qrSize / 2, qrY = y + (hasCover ? 70 : 90);
+  // QR em caixa branca; tamanho dinâmico para nome em 2 linhas + capa +
+  // URL + WhatsApp caberem sem cortar o rodapé do cartão 1080x1350.
+  const qrY = y + (hasCover ? 70 : 90);
+  const footerReserve = salon.whatsapp ? 230 : 165;
+  const qrSize = Math.max(260, Math.min(hasCover ? 350 : 430, H - footerReserve - qrY));
+  const qrX = cx - qrSize / 2;
   ctx.fillStyle = "#ffffff";
   const rad = 36;
   ctx.beginPath();
   ctx.roundRect(qrX - 28, qrY - 28, qrSize + 56, qrSize + 56, rad);
   ctx.fill();
-  if (data.qrSvg) {
-    const qrImg = await loadImage("data:image/svg+xml;charset=utf-8," + encodeURIComponent(data.qrSvg));
-    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
-  }
+  if (!data.qrSvg || !data.publicUrl) throw new Error("Não foi possível gerar o QR Code do cartão agora. Tente de novo em instantes.");
+  const qrImg = await loadImage("data:image/svg+xml;charset=utf-8," + encodeURIComponent(data.qrSvg));
+  ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
   ctx.fillStyle = theme.onPrimary;
-  ctx.font = "bold 40px Arial, sans-serif";
-  wrapText(ctx, data.publicUrl.replace(/^https?:\/\//, ""), cx, qrY + qrSize + 110, W - 160, 48, 2);
+  ctx.font = "bold 38px Arial, sans-serif";
+  wrapText(ctx, String(data.publicUrl).replace(/^https?:\/\//, ""), cx, qrY + qrSize + 96, W - 160, 46, 2);
   if (salon.whatsapp) {
     ctx.fillStyle = mixHex(theme.onPrimary, theme.accent, 0.3);
     ctx.font = "38px Arial, sans-serif";
@@ -2409,10 +2416,11 @@ function wireCardSection() {
   if (download) download.addEventListener("click", async () => {
     download.disabled = true;
     try {
-      const blob = await generateCardPng();
+      const data = await fetchCardData();
+      const blob = await generateCardPng(data);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = "cartao-" + ((state.salon && state.salon.slug) || "salao") + ".png";
+      a.download = "cartao-" + ((data.salon && data.salon.slug) || "salao") + ".png";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 3000);
       toast("Cartão baixado! Compartilhe onde quiser ✿", "ok");
@@ -2423,8 +2431,8 @@ function wireCardSection() {
     share.disabled = true;
     try {
       const data = await fetchCardData();
-      const blob = await generateCardPng();
-      const file = new File([blob], "cartao-" + ((state.salon && state.salon.slug) || "salao") + ".png", { type: "image/png" });
+      const blob = await generateCardPng(data);
+      const file = new File([blob], "cartao-" + ((data.salon && data.salon.slug) || "salao") + ".png", { type: "image/png" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], title: data.salon.name, text: data.shareText });
       } else if (navigator.share) {
@@ -2491,7 +2499,6 @@ async function pageSettings(page) {
       if (settingsIdentityDraft.coverTouched) payload.coverDataUrl = settingsIdentityDraft.coverDataUrl || "";
       const saved = await api("/api/salon", { method: "PUT", body: payload });
       state.salon = Object.assign({}, state.salon, saved.salon || saved);
-      cardDataCache = null;
       toast("Identidade visual salva! Capa e cores já estão no seu link e no cartão.", "ok");
       renderApp();
     } catch (e) { errToast(e); ev.target.disabled = false; }
@@ -2508,8 +2515,7 @@ async function pageSettings(page) {
       try {
         const saved = await api("/api/salon/logo", { method: "POST", body: { logoDataUrl: settingsLogoDraft.logoDataUrl } });
         state.salon = Object.assign({}, state.salon, saved.salon || saved);
-        cardDataCache = null;
-        toast("Logo atualizada!", "ok"); renderApp();
+          toast("Logo atualizada!", "ok"); renderApp();
       } catch (e) { errToast(e); }
     }, 60);
   });
@@ -2518,7 +2524,6 @@ async function pageSettings(page) {
     try {
       const saved = await api("/api/salon/logo", { method: "DELETE" });
       state.salon = Object.assign({}, state.salon, saved.salon || saved);
-      cardDataCache = null;
       toast("Logo removida.", "ok"); renderApp();
     } catch (e) { errToast(e); }
   });
@@ -2890,7 +2895,6 @@ document.addEventListener("click", async (ev) => {
       try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch (e) { /* sai mesmo assim */ }
       state.user = null; state.salon = null; state.subscription = null; state.services = []; state.products = []; state.professionals = []; state.clients = []; state.menuOpen = false;
       document.body.classList.remove("menu-open");
-      cardDataCache = null;
       renderAuth("login", "Você saiu. Até logo! ✿");
     }
     else if (action === "seed") confirmModal("Carregar demonstração?", "Serviços, equipe e clientes de exemplo serão adicionados ao salão.", "Carregar", async () => {
@@ -2996,7 +3000,6 @@ document.addEventListener("submit", async (ev) => {
       salesDraft.logoDataUrl = "";
       pendingDraft.coverTouched = false;
       pendingDraft.themeTouched = false;
-      cardDataCache = null;
       toast("Dados e identidade visual salvos! Agora é só ativar ✿", "ok");
       renderPending();
     } else if (form.id === "form-invite") {
