@@ -20,7 +20,7 @@ test('cartão: API no-store e reflete nome/slug/WhatsApp/capa/logo/cores após e
   let card = await c.get('/api/salon/card');
   assert.equal(card.status, 200);
   assert.equal(card.headers['cache-control'], 'no-store');
-  assert.equal(card.body.publicUrl, 'https://arante-softewre-salao-agenda.netlify.app/agendar/studio-la-belle');
+  assert.equal(card.body.publicUrl, 'https://arante-softwere-salao-agenda.netlify.app/agendar/studio-la-belle');
   assert.equal(card.body.salon.coverDataUrl, '');
 
   // Edita tudo que aparece no cartão e busca de novo: nada pode vir velho.
@@ -40,10 +40,10 @@ test('cartão: API no-store e reflete nome/slug/WhatsApp/capa/logo/cores após e
   assert.equal(card.body.salon.logoDataUrl, PNG_1PX);
   assert.equal(card.body.salon.coverDataUrl, PNG_1PX);
   assert.equal(card.body.salon.theme.paletteId, 'verde');
-  assert.equal(card.body.publicUrl, 'https://arante-softewre-salao-agenda.netlify.app/agendar/studio-la-belle-novo');
+  assert.equal(card.body.publicUrl, 'https://arante-softwere-salao-agenda.netlify.app/agendar/studio-la-belle-novo');
   assert.equal(
     card.body.shareText,
-    'Agende seu horário no STUDIO LÁ BELLE NOVO pelo link: https://arante-softewre-salao-agenda.netlify.app/agendar/studio-la-belle-novo',
+    'Agende seu horário no STUDIO LÁ BELLE NOVO pelo link: https://arante-softwere-salao-agenda.netlify.app/agendar/studio-la-belle-novo',
   );
   assert.ok(card.body.qrSvg.includes('<svg'));
   assert.ok(!JSON.stringify(card.body).includes('salao-agenda-pxia01'));
