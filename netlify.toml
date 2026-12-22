@@ -28,11 +28,13 @@
   from = "/agendar/*"
   to = "/.netlify/functions/api/agendar/:splat"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/cartao-padrao.png"
   to = "/.netlify/functions/api/cartao-padrao.png"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/*"
