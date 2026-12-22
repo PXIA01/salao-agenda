@@ -1,7 +1,8 @@
 'use strict';
 // Redirects Netlify: /agendar/* e /cartao-padrao.png forçados no
 // netlify.toml (prévia cartão não pode ser sombreada por arquivo
-// estático/SPA) e public/_redirects espelhando as 4 regras forçadas.
+// estático/SPA) e public/_redirects espelhando as regras, com o
+// fallback SPA sem força para não sombrear /app.js e /styles.css.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -28,13 +29,13 @@ test('netlify.toml: force=true em /agendar/* e /cartao-padrao.png', () => {
   assert.match(byFrom['/cartao-padrao.png'], /to\s*=\s*"\/\.netlify\/functions\/api\/cartao-padrao\.png"/);
 });
 
-test('public/_redirects: 4 regras forçadas conforme netlify.toml', () => {
+test('public/_redirects: regras conforme netlify.toml, fallback SPA sem força', () => {
   const lines = fs.readFileSync(path.join(root, 'public/_redirects'), 'utf8')
     .split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   assert.deepEqual(lines, [
     '/api/* /.netlify/functions/api/:splat 200!',
     '/agendar/* /.netlify/functions/api/agendar/:splat 200!',
     '/cartao-padrao.png /.netlify/functions/api/cartao-padrao.png 200!',
-    '/* /index.html 200!',
+    '/* /index.html 200',
   ]);
 });
