@@ -28,7 +28,8 @@ function createServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/')
+        || url.pathname.startsWith('/agendar/') || url.pathname === '/cartao-padrao.png') {
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {
@@ -48,7 +49,7 @@ function createServer(options = {}) {
           ip: (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress,
         });
         res.writeHead(result.status, result.headers);
-        return res.end(typeof result.body === 'string' ? result.body : JSON.stringify(result.body));
+        return res.end(Buffer.isBuffer(result.body) || typeof result.body === 'string' ? result.body : JSON.stringify(result.body));
       }
 
       // Static files from public/ (SPA fallback to index.html).

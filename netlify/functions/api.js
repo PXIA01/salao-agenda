@@ -15,9 +15,13 @@ function getApp() {
 
 exports.handler = async (event) => {
   let path = event.path || '/api/health';
-  // When invoked directly (/.netlify/functions/api/...) normalize to /api/...
-  path = path.replace(/^\/\.netlify\/functions\/api(?=\/|$)/, '/api');
-  if (path === '/api') path = '/api/health';
+  // Rewrites: /api/*, /agendar/* (HTML OG + cartão PNG) e
+  // /cartao-padrao.png chegam aqui; remove só o prefixo da função.
+  const direct = path.startsWith('/.netlify/functions/api');
+  path = path.replace(/^\/\.netlify\/functions\/api(?=\/|$)/, '');
+  if (direct && path && !path.startsWith('/api/') && !path.startsWith('/agendar/')
+    && path !== '/cartao-padrao.png') path = `/api${path}`;
+  if (!path || path === '/api') path = '/api/health';
   const headers = {};
   for (const [k, v] of Object.entries(event.headers || {})) headers[k.toLowerCase()] = v;
   const body = event.isBase64Encoded
@@ -33,6 +37,14 @@ exports.handler = async (event) => {
     body,
     ip,
   });
+  if (Buffer.isBuffer(result.body)) {
+    return {
+      statusCode: result.status,
+      headers: result.headers,
+      body: result.body.toString('base64'),
+      isBase64Encoded: true,
+    };
+  }
   return {
     statusCode: result.status,
     headers: result.headers,

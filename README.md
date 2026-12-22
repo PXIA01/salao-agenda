@@ -3,7 +3,7 @@
 Página de vendas pública com **3 planos** → cadastro do salão (dados, logo,
 foto de capa, cores da marca, plano escolhido e domínio desejado, se houver) → checkout InfinitePay
 da ativação → painel com agenda sem conflito, link público de agendamento,
-cartão compartilhável com QR Code, catálogo completo de serviços e produtos,
+link da agenda em formato de cartão (prévia OG/Twitter por salão + PNG com QR Code), catálogo completo de serviços e produtos,
 financeiro com comissão, automação de WhatsApp (templates e filas, envio
 sempre manual), dashboard e — nos planos superiores — agente público 24h e
 acompanhamento de implantação de domínio/site/SEO. Node sem framework;
@@ -18,7 +18,7 @@ estático em `public/`.
 
 | Plano | Ativação | Manutenção | Inclui | Não inclui |
 |---|---|---|---|---|
-| **Básico** (`basico`) | **R$ 100,00 único** | **Sem mensalidade e sem expiração** | Agenda online com link público e cartão com QR Code; identidade visual (logo, foto de capa e cores); catálogo completo (serviços + produtos com preço e estoque); automação de WhatsApp (templates, confirmações e lembretes, envio manual) | Domínio próprio, agente 24h, site oficial e SEO |
+| **Básico** (`basico`) | **R$ 100,00 único** | **Sem mensalidade e sem expiração** | Agenda online com link público em formato de cartão e QR Code; identidade visual (logo, foto de capa e cores); catálogo completo (serviços + produtos com preço e estoque); automação de WhatsApp (templates, confirmações e lembretes, envio manual) | Domínio próprio, agente 24h, site oficial e SEO |
 | **Empresarial** (`empresarial`) | R$ 300,00 | R$ 99,00 a cada 30 dias (primeiros 30 dias incluídos na ativação) | Tudo do Básico + domínio próprio (implantação acompanhada pelo status no painel) + agente público 24h no link do salão, com conversas registradas | Site oficial e SEO |
 | **Enterprise** (`enterprise`) | R$ 600,00 | R$ 197,00 a cada 30 dias (primeiros 30 dias incluídos na ativação) | Tudo do Empresarial + site oficial + SEO (presença no Google acompanhada pelo status no painel) | — |
 
@@ -138,6 +138,29 @@ cartão compartilhável (prévia e PNG); o painel mantém a identidade
 padrão. Só dono/gerente altera; tudo isolado por salão e exposto em
 `salon.coverDataUrl`/`salon.theme` (público, catálogo e cartão incluídos).
 
+### Link da agenda em formato de cartão (todos os salões)
+
+No painel (Início, Planos e Configurações), o botão principal **Enviar
+cartão da agenda** gera o PNG atualizado (1080×1350, capa/logo/cores/QR/
+link) e usa o compartilhamento do aparelho com arquivo + texto quando
+suportado. Sem suporte a arquivo, o fallback baixa o PNG, copia o texto do
+convite e explica o passo manual no WhatsApp; também há baixar PNG, copiar
+texto/link e abrir WhatsApp só com texto. **Nada é enviado
+automaticamente**: a gestora escolhe a conversa e confirma.
+
+Ao colar `/agendar/:slug` no WhatsApp/redes, o servidor entrega HTML com
+meta Open Graph/Twitter do próprio salão (nome, descrição, link canônico)
+e imagem `GET /agendar/:slug/cartao.png` (1200×630, PNG gerado em
+`lib/card-image.js` sem dependência pesada, com nome, cores, QR e
+capa/logo quando estão em PNG; capa/logo JPEG/WebP entram no PNG do
+painel, e na prévia o cartão usa as cores do salão). A URL da imagem leva
+`?v=<hash da identidade>` e as respostas vão com `cache-control: no-store`,
+para edição de nome/capa/logo/cores gerar prévia nova. Slug inválido
+responde 404 com a SPA e cartão padrão (`/cartao-padrao.png`); usuário
+continua recebendo a mesma página de agendamento. Limite honesto: o
+WhatsApp pode guardar a prévia antiga de um link já colado antes; colar o
+link de novo (ou enviar o PNG pelo botão) mostra o cartão atual.
+
 ### Horários de funcionamento e da equipe
 
 Em **Configurações > Horários de funcionamento**, cada dia tem um
@@ -244,7 +267,7 @@ simultâneas da Netlify Function não perdem escrita uma da outra.
 | `DATABASE_URL` | **Sim, em produção** | Connection string do Neon (com pooling, host com `-pooler`). Sem ela, o servidor local usa arquivo. Cole só no painel da Netlify — nunca em chat, print ou commit. A string é sanitizada no servidor (prefixo `DATABASE_URL=`, aspas e `channel_binding` são removidos), mas cole limpa mesmo assim |
 | `DATA_FILE` | Não | Caminho do arquivo de dados local quando não há `DATABASE_URL` (padrão: `data.json` na pasta atual) |
 | `PORT` | Não | Porta do servidor local (`npm start`); padrão `3000`. Não usada na Netlify |
-| `PUBLIC_URL` | Recomendada | Base pública dos links de retorno/webhook do checkout, do cartão e do agente (ex.: `https://arante-softewre-salao-agenda.netlify.app`). Em produção esse já é o padrão no código; cadastre para deixar explícito e troque ao usar domínio próprio |
+| `PUBLIC_URL` | Recomendada | Base pública dos links de retorno/webhook do checkout, do cartão e do agente (ex.: `https://arante-softwere-salao-agenda.netlify.app`). Em produção esse já é o padrão no código; cadastre para deixar explícito e troque ao usar domínio próprio |
 | `INFINITEPAY_HANDLE` | Recomendada | Handle InfinitePay que recebe os checkouts; padrão `arantedev` no código, cadastre para deixar explícito. O checkout não usa chave de API |
 | `INFINITEPAY_API_BASE` | Não | Base da API de checkout; padrão `https://api.checkout.infinitepay.io`. Só trocar para teste/mock |
 | `TZ_NAME` | Não | Fuso de "hoje", antecedências e filas; padrão `America/Boa_Vista` |
@@ -323,4 +346,6 @@ tela. Valores em centavos (`priceCents` etc.), horários do dia em minutos
 | `POST/DELETE /api/salon/logo` | dono/gerente | logo PNG/JPG/WebP até 300 KB (magic bytes conferidos) |
 | `POST/DELETE /api/salon/cover` | dono/gerente | foto de capa PNG/JPG/WebP até 600 KB (magic bytes conferidos) |
 | `PUT /api/salon/theme` | dono/gerente | paleta pronta ou cores personalizadas com contraste WCAG validado; `{reset:true}` restaura o padrão |
-| `GET /api/salon/card` | equipe | dados do cartão compartilhável + QR SVG local + texto/link de compartilhamento |
+| `GET /api/salon/card` | equipe | dados atuais do cartão + QR SVG local + `share` (title/text/url/fileName) + `cardImageUrl` versionada; `no-store` |
+| `GET/HEAD /agendar/:slug` | público | HTML da SPA com meta OG/Twitter dinâmicas do salão (prévia cartão no WhatsApp/redes); slug inválido = 404 com cartão padrão |
+| `GET/HEAD /agendar/:slug/cartao.png` · `/cartao-padrao.png` | público | imagem cartão 1200×630 PNG gerada no servidor; `no-store` |

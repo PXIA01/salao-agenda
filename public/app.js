@@ -44,7 +44,7 @@ const DEFAULT_PLANS = [
     activationLabel: "pagamento único", maintenanceLabel: "sem mensalidade de manutenção",
     highlights: [
       "Agenda online sem conflito de horários",
-      "Link público + cartão com QR Code",
+      "Link público em formato de cartão + QR Code",
       "Catálogo completo de serviços e produtos",
       "Foto de capa e cores do salão no link público e no cartão",
       "Clientes, equipe, comissões e financeiro",
@@ -833,7 +833,7 @@ function renderSales(selectedPlanId) {
     '<section id="recursos" class="sales-section"><div class="section-head"><p class="eyebrow dark">Recursos</p><h2>Feito para a rotina real do salão</h2></div>' +
     '<div class="benefits">' +
     benefit("▦", "Agenda sem conflito", "Horários por profissional, intervalos, folgas e bloqueios. Ninguém marca duas clientes no mesmo horário.") +
-    benefit("✿", "Link público + cartão QR", "Compartilhe no Instagram, no WhatsApp e na recepção. A cliente agenda em menos de um minuto.") +
+    benefit("✿", "Link em formato de cartão", "Ao colar o link da sua agenda no WhatsApp ou nas redes, aparece o cartão do seu salão com capa, cores e QR Code. A cliente agenda em menos de um minuto.") +
     benefit("◐", "Foto de capa e suas cores", "Logo, foto de capa e paleta de cores do seu salão no link público, no catálogo, no agente e no cartão — com prévia antes de salvar.") +
     benefit("✂", "Catálogo completo", "Serviços e produtos com preço, categoria e descrição, no painel e na página pública do salão.") +
     benefit("R$", "Financeiro e comissões", "Pix, dinheiro ou cartão, sinal, desconto, gorjeta, contas a receber e comissão de cada profissional.") +
@@ -843,7 +843,7 @@ function renderSales(selectedPlanId) {
     '<section id="como-funciona" class="sales-how card"><h2>Como funciona</h2><ol class="how-list">' +
     "<li><strong>Escolha o plano</strong> e cadastre seu salão com nome, dados, logo, foto de capa e as cores da sua marca.</li>" +
     "<li><strong>Pague a ativação</strong> no checkout seguro da InfinitePay (Pix ou cartão). Confirmou, o painel libera.</li>" +
-    "<li><strong>Compartilhe seu cartão</strong> com QR Code e comece a receber agendamentos e pedidos pelo catálogo.</li>" +
+    "<li><strong>Envie o cartão da agenda</strong> pelo painel ou cole seu link no WhatsApp: a prévia já vai em formato de cartão, com QR Code.</li>" +
     "<li><strong>Planos superiores:</strong> acompanhe a implantação de domínio (Empresarial) e de site oficial e SEO (Enterprise) na tela de Planos.</li></ol>" +
     '<div class="alert info"><strong>Sem pegadinha:</strong> Básico R$ 100,00 uma única vez. Empresarial R$ 300,00 de ativação + R$ 99,00/mês. Enterprise R$ 600,00 de ativação + R$ 197,00/mês.</div></section>' +
     '<section class="sales-form card" id="ativar"><div class="section-head left"><p class="eyebrow dark">Cadastro</p><h2>Ativar meu salão</h2>' +
@@ -1272,6 +1272,7 @@ async function pageDashboard(page) {
     (occupancy != null ? '<div class="kpi"><div class="label">Ocupação</div><div class="value">' + Math.round(Number(occupancy)) + '%</div><div class="progress mt"><i style="width:' + Math.min(100, Number(occupancy)) + '%"></i></div></div>' : "") +
     (noShows != null ? '<div class="kpi"><div class="label">Faltas</div><div class="value">' + noShows + '</div><div class="sub">no período</div></div>' : "") +
     "</div>" +
+    cardSectionHtml() +
     '<div class="two-col"><div>' +
     '<section class="section"><h2>Hoje</h2>' + (today.length ? '<div class="list">' + today.map((a) => apptItem(a)).join("") + "</div>" : emptyHtml("✿", "Nenhum agendamento hoje", "Que tal compartilhar seu link de agendamento?")) + "</section>" +
     '<section class="section"><h2>Próximos</h2>' + (upcoming.length ? '<div class="list">' + upcoming.slice(0, 8).map((a) => apptItem(a, { showDate: true })).join("") + "</div>" : emptyHtml("▦", "Nada por vir ainda", "")) + "</section></div>" +
@@ -1288,6 +1289,7 @@ async function pageDashboard(page) {
         '<button class="btn btn-sm" data-action="tab" data-tab="profissionais">Cadastrar equipe</button>' +
         (canSettings() ? '<button class="btn btn-sm" data-action="seed">Usar dados de demonstração</button>' : "") + "</div></div></section>" : "") +
     "</div></div>";
+  wireCardSection();
 }
 
 /* ---------------- Agenda ---------------- */
@@ -2279,18 +2281,20 @@ async function pageConversations(page) {
 function cardSectionHtml() {
   const s = state.salon || {};
   const publicUrl = location.origin + "/agendar/" + (s.slug || "");
-  return '<section class="section card"><h2>Cartão do seu link</h2>' +
-    '<p class="small muted">Compartilhe no Instagram, no WhatsApp e na recepção: a cliente aponta a câmera para o QR Code e agenda sozinha. O cartão usa sua foto de capa e suas cores.</p>' +
+  return '<section class="section card"><h2>Cartão da sua agenda</h2>' +
+    '<p class="small muted">Envie o cartão com capa, logo, suas cores e QR Code, ou cole o link no WhatsApp/redes: a prévia aparece em formato de cartão. Nada é enviado automaticamente — você escolhe a conversa e confirma o envio.</p>' +
     '<div class="card-preview' + (s.coverDataUrl ? " has-cover" : "") + '" id="card-preview" style="' + themeStyle(s.theme) + '">' +
     (s.coverDataUrl ? '<img class="card-cover" src="' + s.coverDataUrl + '" alt="">' : "") + logoHtml(s) +
     "<strong>" + esc(s.name || "Meu salão") + "</strong><span>Agende seu horário</span>" +
     '<span class="card-url">' + esc(publicUrl.replace(/^https?:\/\//, "")) + "</span></div>" +
     '<div class="copy-row mt"><input class="input" id="public-url" readonly value="' + esc(publicUrl) + '" aria-label="Link público">' +
     '<button class="btn btn-primary" id="copy-public">Copiar link</button></div>' +
-    '<div class="row mt"><button class="btn btn-rose" id="card-download">Baixar cartão PNG</button>' +
-    '<button class="btn" id="card-share">Compartilhar cartão</button>' +
-    '<a class="btn" id="card-wa" target="_blank" rel="noopener">Enviar no WhatsApp</a>' +
-    '<a class="btn btn-sm" href="' + esc(publicUrl) + '" target="_blank" rel="noopener">Abrir página do salão</a></div></section>';
+    '<div class="row mt"><button class="btn btn-rose" id="card-share">Enviar cartão da agenda</button>' +
+    '<button class="btn" id="card-download">Baixar cartão PNG</button>' +
+    '<button class="btn" id="card-copy-text">Copiar texto do convite</button>' +
+    '<a class="btn" id="card-wa" target="_blank" rel="noopener">WhatsApp (só texto)</a>' +
+    '<a class="btn btn-sm" href="' + esc(publicUrl) + '" target="_blank" rel="noopener">Abrir página do salão</a></div>' +
+    '<div id="card-share-help" class="alert info mt" hidden></div></section>';
 }
 
 // Sem cache: capa, logo, cores, nome, slug e WhatsApp podem ter acabado de
@@ -2405,40 +2409,60 @@ async function generateCardPng(cardData) {
   }
   return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
 }
+function downloadCardBlob(blob, fileName) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
 function wireCardSection() {
   const copyBtn = $("#copy-public");
-  if (copyBtn) copyBtn.addEventListener("click", () => copyText($("#public-url").value, "Link copiado!"));
+  if (copyBtn) copyBtn.addEventListener("click", () => copyText($("#public-url").value, "Link copiado! Cole no WhatsApp: a prévia vai em formato de cartão."));
   const wa = $("#card-wa");
   if (wa) {
     fetchCardData().then((d) => { wa.href = d.whatsappShareUrl; }).catch(() => { wa.remove(); });
   }
+  const copyTextBtn = $("#card-copy-text");
+  if (copyTextBtn) copyTextBtn.addEventListener("click", async () => {
+    copyTextBtn.disabled = true;
+    try {
+      const data = await fetchCardData();
+      await copyText(data.shareText, "Texto do convite copiado!");
+    } catch (e) { errToast(e); } finally { copyTextBtn.disabled = false; }
+  });
   const download = $("#card-download");
   if (download) download.addEventListener("click", async () => {
     download.disabled = true;
     try {
       const data = await fetchCardData();
       const blob = await generateCardPng(data);
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "cartao-" + ((data.salon && data.salon.slug) || "salao") + ".png";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      downloadCardBlob(blob, (data.share && data.share.fileName) || ("cartao-" + ((data.salon && data.salon.slug) || "salao") + ".png"));
       toast("Cartão baixado! Compartilhe onde quiser ✿", "ok");
     } catch (e) { errToast(e); } finally { download.disabled = false; }
   });
   const share = $("#card-share");
   if (share) share.addEventListener("click", async () => {
     share.disabled = true;
+    const help = $("#card-share-help");
     try {
       const data = await fetchCardData();
       const blob = await generateCardPng(data);
-      const file = new File([blob], "cartao-" + ((data.salon && data.salon.slug) || "salao") + ".png", { type: "image/png" });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: data.salon.name, text: data.shareText });
-      } else if (navigator.share) {
-        await navigator.share({ title: data.salon.name, text: data.shareText, url: data.publicUrl });
+      const fileName = (data.share && data.share.fileName) || ("cartao-" + ((data.salon && data.salon.slug) || "salao") + ".png");
+      const file = new File([blob], fileName, { type: "image/png" });
+      const payload = { files: [file], title: (data.share && data.share.title) || data.salon.name, text: data.shareText };
+      if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+        await navigator.share(payload);
+        toast("Cartão pronto para enviar ✿", "ok");
       } else {
-        await copyText(data.publicUrl, "Link copiado! Baixe o cartão PNG para compartilhar a imagem.");
+        // Sem compartilhamento de arquivo (comum no computador): baixa o
+        // PNG, copia o texto e explica o passo manual. Sem envio automático.
+        downloadCardBlob(blob, fileName);
+        await copyText(data.shareText, "Cartão baixado e texto copiado!");
+        if (help) {
+          help.hidden = false;
+          help.innerHTML = "<strong>Seu aparelho não compartilha imagem direto daqui.</strong> Baixei o cartão PNG e copiei o texto do convite. Abra o WhatsApp, escolha a conversa, anexe o PNG baixado e cole o texto. Ou cole só o link: a prévia aparece em formato de cartão.";
+        }
       }
     } catch (e) { if (!e || e.name !== "AbortError") errToast(e); }
     finally { share.disabled = false; }

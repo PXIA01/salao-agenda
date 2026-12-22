@@ -1,0 +1,4 @@
+/api/* /.netlify/functions/api/:splat 200!
+/agendar/* /.netlify/functions/api/agendar/:splat 200!
+/cartao-padrao.png /.netlify/functions/api/cartao-padrao.png 200!
+/* /index.html 200
