@@ -138,6 +138,23 @@ cartão compartilhável (prévia e PNG); o painel mantém a identidade
 padrão. Só dono/gerente altera; tudo isolado por salão e exposto em
 `salon.coverDataUrl`/`salon.theme` (público, catálogo e cartão incluídos).
 
+### Horários de funcionamento e da equipe
+
+Em **Configurações > Horários de funcionamento**, cada dia tem um
+interruptor claro: **ligado = Aberto, desligado = Fechado**. Ao fechar, os
+campos de abertura/fechamento/intervalo são desabilitados e o resumo muda
+na hora. Há presets (padrão seg–sex 9h–18h e sáb 9h–14h, sem intervalo,
+todos os dias e fechar fim de semana), copiar um dia para segunda–sexta
+ou para todos, intervalo de almoço opcional por dia e botão **Salvar
+horários** na própria seção. O servidor valida abertura, fechamento e
+intervalo com mensagens em português e preserva o horário anterior se algo
+estiver inválido. Profissional pode **usar os horários do salão**
+(`hours:null`) ou ter horário próprio/folga semanal; folgas pontuais
+continuam em bloqueios da agenda. O link público mostra **Aberto agora**,
+**Em intervalo**, **Abre hoje às…** ou **Fechado**, a grade da semana e usa
+os horários salvos para gerar os slots (`salon.openingStatus` e
+`dayHours` na disponibilidade).
+
 ### Automação de WhatsApp (todos os planos, envio manual)
 
 Fluxos organizados com fila e texto pronto: **confirmação** (agendamento
@@ -227,7 +244,7 @@ simultâneas da Netlify Function não perdem escrita uma da outra.
 | `DATABASE_URL` | **Sim, em produção** | Connection string do Neon (com pooling, host com `-pooler`). Sem ela, o servidor local usa arquivo. Cole só no painel da Netlify — nunca em chat, print ou commit. A string é sanitizada no servidor (prefixo `DATABASE_URL=`, aspas e `channel_binding` são removidos), mas cole limpa mesmo assim |
 | `DATA_FILE` | Não | Caminho do arquivo de dados local quando não há `DATABASE_URL` (padrão: `data.json` na pasta atual) |
 | `PORT` | Não | Porta do servidor local (`npm start`); padrão `3000`. Não usada na Netlify |
-| `PUBLIC_URL` | Recomendada | Base pública dos links de retorno/webhook do checkout, do cartão e do agente (ex.: `https://salao-agenda-pxia01.netlify.app`). Em produção esse já é o padrão no código; cadastre para deixar explícito e troque ao usar domínio próprio |
+| `PUBLIC_URL` | Recomendada | Base pública dos links de retorno/webhook do checkout, do cartão e do agente (ex.: `https://arante-softewre-salao-agenda.netlify.app`). Em produção esse já é o padrão no código; cadastre para deixar explícito e troque ao usar domínio próprio |
 | `INFINITEPAY_HANDLE` | Recomendada | Handle InfinitePay que recebe os checkouts; padrão `arantedev` no código, cadastre para deixar explícito. O checkout não usa chave de API |
 | `INFINITEPAY_API_BASE` | Não | Base da API de checkout; padrão `https://api.checkout.infinitepay.io`. Só trocar para teste/mock |
 | `TZ_NAME` | Não | Fuso de "hoje", antecedências e filas; padrão `America/Boa_Vista` |

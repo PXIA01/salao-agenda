@@ -2,7 +2,7 @@
 # Variáveis no painel da Netlify:
 #   DATABASE_URL (obrigatória, Neon Postgres)
 #   INFINITEPAY_HANDLE=arantedev
-#   PUBLIC_URL=https://salao-agenda-pxia01.netlify.app
+#   PUBLIC_URL=https://arante-softewre-salao-agenda.netlify.app
 #   NODE_ENV=production, COOKIE_SECURE=1, TZ_NAME=America/Boa_Vista
 [build]
   # Copia o frontend para dist/ (se public/ ainda não existir, publica vazio
