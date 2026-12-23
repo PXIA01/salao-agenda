@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Salão Agenda">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#54263f"/>
+      <stop offset=".52" stop-color="#33182a"/>
+      <stop offset="1" stop-color="#6e3550"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#d9ad72" stroke-width="10"/>
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#d9ad72" stroke-opacity=".45" stroke-width="3"/>
+  <text x="256" y="338" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="256" font-weight="700" fill="#f3d9ae">S</text>
+</svg>
