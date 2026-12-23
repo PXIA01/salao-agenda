@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import InstallApp from "./InstallApp.jsx";
 
 function Boot() {
   return (
@@ -22,6 +23,7 @@ export default function App() {
   return (
     <>
       <div id="app" aria-live="polite"><Boot /></div>
+      <InstallApp />
       <div id="modal-root" />
       <div id="toast-root" aria-live="assertive" aria-atomic="true" />
     </>

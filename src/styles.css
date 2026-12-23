@@ -512,6 +512,30 @@ table.comparison td.has-not{color:#b7a3ad}
 .identity-price{color:var(--plum);font-size:18px}
 @media(max-width:560px){.public-hero.has-cover{padding-top:118px}.palette-grid{grid-template-columns:1fr 1fr}}
 
+/* ---------- PWA: botão Baixar app ---------- */
+.pwa-install{position:fixed;left:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:54;
+  display:inline-flex;align-items:center;gap:8px;min-height:50px;padding:11px 17px;border-radius:999px;
+  border:1px solid rgba(217,173,114,.65);cursor:pointer;font-weight:850;color:#fdf3e7;
+  background:linear-gradient(135deg,var(--plum),var(--plum-3));box-shadow:var(--shadow)}
+.pwa-install:hover{transform:translateY(-1px)}
+.pwa-install:active{transform:scale(.98)}
+.pwa-install.is-installed{background:linear-gradient(135deg,#174f36,#1f6b4a);cursor:default;opacity:.96}
+.pwa-install:disabled{cursor:default}
+body.menu-open .pwa-install,body.menu-open .pwa-install-message{display:none}
+.pwa-install-message{position:fixed;left:14px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:54;
+  max-width:min(360px,calc(100vw - 28px));background:var(--plum);color:#fdf3e7;border-radius:14px;
+  padding:12px 15px;box-shadow:var(--shadow);font-size:14.5px}
+.pwa-help-back{z-index:70}
+.pwa-help{max-width:560px}
+.pwa-steps{margin:14px 0 18px;padding-left:23px;display:grid;gap:9px;color:var(--ink)}
+.pwa-note{margin:16px 0 0}
+@media(max-width:899px){
+  /* Acima da navegação inferior do painel; na página pública fica
+     do lado oposto ao botão do agente 24h. */
+  .pwa-install{bottom:calc(86px + env(safe-area-inset-bottom));left:12px;padding:10px 15px;min-height:48px}
+  .pwa-install-message{bottom:calc(144px + env(safe-area-inset-bottom));left:12px}
+}
+
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
