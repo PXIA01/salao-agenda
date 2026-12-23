@@ -1,9 +1,11 @@
 {
   "dependencies": {
     "pg": "^8.13.0",
-    "qrcode-generator": "1.4.4"
+    "qrcode-generator": "1.4.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
-  "description": "Salão Agenda — app pago de agendamento para salões (Básico R$ 100 único sem expiração; Empresarial/Enterprise com manutenção de 30 dias via InfinitePay; Netlify Functions + Neon Postgres)",
+  "description": "Salão Agenda — app pago de agendamento para salões (Básico R$ 100 único sem expiração; Empresarial/Enterprise com manutenção de 30 dias via InfinitePay; React + Vite, Netlify Functions + Neon Postgres)",
   "engines": {
     "node": ">=18"
   },
@@ -12,7 +14,14 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
   },
-  "version": "2.0.0"
+  "version": "2.0.0",
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.4.0",
+    "vite": "^8.4.5"
+  }
 }

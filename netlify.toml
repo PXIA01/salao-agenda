@@ -1,13 +1,11 @@
-# Salão Agenda — Netlify (frontend estático em public/ + API em Functions)
+# Salão Agenda — Netlify (frontend React/Vite em src/ + API em Functions)
 # Variáveis no painel da Netlify:
 #   DATABASE_URL (obrigatória, Neon Postgres)
 #   INFINITEPAY_HANDLE=arantedev
-#   PUBLIC_URL=https://arante-softewre-salao-agenda.netlify.app
+#   PUBLIC_URL=https://arante-softwere-salao-agenda-2.netlify.app
 #   NODE_ENV=production, COOKIE_SECURE=1, TZ_NAME=America/Boa_Vista
 [build]
-  # Copia o frontend para dist/ (se public/ ainda não existir, publica vazio
-  # e a API continua funcionando).
-  command = "mkdir -p dist && (cp -R public/. dist/ 2>/dev/null || true)"
+  command = "npm run build"
   publish = "dist"
   functions = "netlify/functions"
 
@@ -16,11 +14,25 @@
   external_node_modules = ["pg"]
   included_files = ["lib/**"]
 
-# API primeiro; depois o fallback da SPA (inclui /agendar/:slug).
+# API primeiro; /agendar/:slug passa pela função para servir HTML com
+# meta OG/Twitter do salão e /agendar/:slug/cartao.png (prévia cartão);
+# depois o fallback da SPA.
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"
   status = 200
+
+[[redirects]]
+  from = "/agendar/*"
+  to = "/.netlify/functions/api/agendar/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/cartao-padrao.png"
+  to = "/.netlify/functions/api/cartao-padrao.png"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"

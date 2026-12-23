@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Local server: JSON API under /api/* + static files from public/ (when the
+ * Local server: JSON API under /api/* + static files from dist/ (React build) (when the
  * frontend folder exists). In production the same API runs as a Netlify
  * Function (netlify/functions/api.js) and Netlify serves the statics.
  *
@@ -23,12 +23,13 @@ const MAX_BODY = 1024 * 1024;
 
 function createServer(options = {}) {
   const app = options.app || createApp(options);
-  const publicDir = path.resolve(options.publicDir || path.join(__dirname, 'public'));
+  const publicDir = path.resolve(options.publicDir || (fs.existsSync(path.join(__dirname, 'dist', 'index.html')) ? path.join(__dirname, 'dist') : path.join(__dirname, 'public')));
 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/')
+        || url.pathname.startsWith('/agendar/') || url.pathname === '/cartao-padrao.png') {
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {
@@ -48,7 +49,7 @@ function createServer(options = {}) {
           ip: (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress,
         });
         res.writeHead(result.status, result.headers);
-        return res.end(typeof result.body === 'string' ? result.body : JSON.stringify(result.body));
+        return res.end(Buffer.isBuffer(result.body) || typeof result.body === 'string' ? result.body : JSON.stringify(result.body));
       }
 
       // Static files from public/ (SPA fallback to index.html).
