@@ -2,7 +2,7 @@
 # Variáveis no painel da Netlify:
 #   DATABASE_URL (obrigatória, Neon Postgres)
 #   INFINITEPAY_HANDLE=arantedev
-#   PUBLIC_URL=https://arante-softwere-salao-agenda-2.netlify.app
+#   PUBLIC_URL=https://arante-softwere-salao-agenda.netlify.app
 #   NODE_ENV=production, COOKIE_SECURE=1, TZ_NAME=America/Boa_Vista
 [build]
   command = "npm run build"
@@ -38,3 +38,23 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# PWA: SW sempre revalidado (atualização entra no próximo acesso);
+# manifest/ícones são estáticos públicos do shell.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Service-Worker-Allowed = "/"
+    Content-Type = "text/javascript; charset=utf-8"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Cache-Control = "public, max-age=3600"
+    Content-Type = "application/manifest+json; charset=utf-8"
+
+[[headers]]
+  for = "/icons/*"
+  [headers.values]
+    Cache-Control = "public, max-age=86400"
